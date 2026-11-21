@@ -1,0 +1,10 @@
+/_build/
+/deps/
+/erl_crash.dump
+/.elixir_ls/
+/.lavish/
+/doc/
+/cover/
+/tmp/
+/node_wire-*.tar
+/node_wire-*/
