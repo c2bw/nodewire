@@ -41,31 +41,32 @@ defmodule NodeWire.JSON do
     try do
       true = is_binary(data) and String.valid?(data)
 
-      start = fn {depth, _} ->
-        if depth >= @max_depth, do: throw(:invalid_json)
-        {depth + 1, %{}}
+      # Each open container is {depth, entries, items}. Counting entries here keeps
+      # long arrays linear; length/1 on every push would make them quadratic.
+      start = fn empty ->
+        fn {depth, _, _} ->
+          if depth >= @max_depth, do: throw(:invalid_json)
+          {depth + 1, 0, empty}
+        end
       end
 
       callbacks = %{
         null: nil,
-        object_start: start,
-        object_push: fn k, v, {d, m} ->
-          if Map.has_key?(m, k) or map_size(m) >= @max_entries, do: throw(:invalid_json)
-          {d, Map.put(m, k, v)}
+        object_start: start.(%{}),
+        object_push: fn k, v, {d, n, m} ->
+          if n >= @max_entries or Map.has_key?(m, k), do: throw(:invalid_json)
+          {d, n + 1, Map.put(m, k, v)}
         end,
-        object_finish: fn {_, m}, old -> {m, old} end,
-        array_start: fn {d, _} ->
-          if d >= @max_depth, do: throw(:invalid_json)
-          {d + 1, []}
+        object_finish: fn {_, _, m}, old -> {m, old} end,
+        array_start: start.([]),
+        array_push: fn v, {d, n, l} ->
+          if n >= @max_entries, do: throw(:invalid_json)
+          {d, n + 1, [v | l]}
         end,
-        array_push: fn v, {d, l} ->
-          if length(l) >= @max_entries, do: throw(:invalid_json)
-          {d, [v | l]}
-        end,
-        array_finish: fn {_, l}, old -> {Enum.reverse(l), old} end
+        array_finish: fn {_, _, l}, old -> {Enum.reverse(l), old} end
       }
 
-      {value, _, rest} = :json.decode(data, {0, nil}, callbacks)
+      {value, _, rest} = :json.decode(data, {0, 0, nil}, callbacks)
       true = String.trim(rest) == ""
       {:ok, value}
     rescue

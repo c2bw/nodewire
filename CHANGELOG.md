@@ -17,6 +17,12 @@ public API and behavior; internal refactors are included when they affect users.
 - Functions and modules hidden from the API documentation are implementation
   details and are not covered by the public API compatibility policy.
 
+## Unreleased
+
+### Changed
+
+- JSON messages with long arrays decode several times faster.
+
 ## 0.1.1
 
 Mostly reliability fixes. Three changes can affect existing applications, so check
