@@ -70,9 +70,12 @@ defmodule NodeWire do
   | `:max_pending_bytes` (per connection) | 16,777,216 |
 
   Admission counts the external Erlang representation of requests, options and
-  tracking tags. Encoded packet limits apply separately. JSON decoding also
-  bounds depth to eight and collections to 1,024 entries; increasing packet
-  limits does not remove these parser bounds.
+  tracking tags. Encoded packet limits apply separately, so raise
+  `:max_pending_bytes` along with `:max_packet_bytes` to send larger messages;
+  a request above `:max_pending_bytes` always returns `{:error, :busy}`.
+
+  JSON also bounds depth to eight and collections to 1,024 entries. Sends beyond
+  these bounds fail before writing. Increasing packet limits does not remove them.
 
   ## Delivery and timeouts
 

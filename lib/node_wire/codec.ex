@@ -5,11 +5,15 @@ defmodule NodeWire.Codec do
 
   def encode(codec, value) do
     try do
-      {:ok,
-       case codec do
-         :erlang_term -> :erlang.term_to_binary(value)
-         :json -> NodeWire.JSON.encode(value)
-       end}
+      case codec do
+        :erlang_term ->
+          {:ok, :erlang.term_to_binary(value)}
+
+        :json ->
+          if NodeWire.JSON.encodable?(value),
+            do: {:ok, NodeWire.JSON.encode(value)},
+            else: {:error, :invalid_payload}
+      end
     rescue
       _ -> {:error, :invalid_payload}
     end

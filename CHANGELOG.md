@@ -28,6 +28,12 @@ public API and behavior; internal refactors are included when they affect users.
 - Servers keep existing connections when accepting a new one fails temporarily,
   for example when the VM runs out of file descriptors. The listener logs a
   warning and retries; previously the whole server restarted.
+- JSON messages above 16 MiB are accepted when `:max_packet_bytes` allows them.
+  Generated `decode/1` functions no longer impose a 16 MiB limit with either
+  codec; bound untrusted input before calling them directly.
+- JSON payloads the receiver would reject for depth, collection size or
+  duplicate keys now fail to encode. Sends return `{:invalid_outbound, error}`
+  before writing; previously they returned `:ok` and the connection closed.
 - Clients no longer terminate a connecting session with `:handshake_timeout`
   when the TLS deadline expires just as the TLS connection completes.
 

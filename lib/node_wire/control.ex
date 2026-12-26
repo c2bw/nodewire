@@ -18,7 +18,7 @@ defmodule NodeWire.Control do
       if type == :heartbeat do
         if payload == <<>>, do: {:ok, type, nil}, else: {:error, :malformed_control}
       else
-        with {:ok, map} <- NodeWire.JSON.decode(payload, limit - 8),
+        with {:ok, map} <- NodeWire.JSON.decode(payload),
              true <- valid?(type, map) do
           {:ok, type, map}
         else

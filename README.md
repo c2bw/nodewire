@@ -209,7 +209,8 @@ ETF uses safe decoding and rejects compressed ETF and trailing bytes. Preload
 allowlisted atoms used by your domain. Safe ETF does not validate term semantics;
 provide bounded domain validators for every inbound message. JSON rejects
 invalid UTF-8, duplicate keys (including escaped equivalents), trailing input,
-depth over eight, and collections over 1,024 entries during parsing.
+depth over eight, and collections over 1,024 entries during parsing. Sending JSON
+that breaks the key, depth or collection rules fails before anything is written.
 
 Inner frames are `<<"NW", 1, kind, code::16, 0::16, payload::binary>>`; TLS
 `packet: 4` supplies the separate length prefix. HEARTBEAT is exactly
@@ -296,7 +297,9 @@ Public sends and notifications share a per-session admission limit of
 256 pending messages and 16,777,216 bytes. Configure these with
 `limits: [max_pending_messages: ..., max_pending_bytes: ...]`. Admission counts
 the Erlang external representation of the request, including send options and
-tracking tags. The encoded packet limit still applies independently.
+tracking tags. The encoded packet limit still applies independently. To send
+larger messages, raise both `max_packet_bytes` and `max_pending_bytes`: a request
+above `max_pending_bytes` always returns `{:error, :busy}`.
 An overloaded connection returns `{:error, :busy}` before the payload enters
 the session mailbox. That rejection is safe to retry on the same connection.
 Admission remains responsive while the session is busy running a callback.
