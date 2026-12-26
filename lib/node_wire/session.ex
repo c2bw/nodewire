@@ -125,7 +125,7 @@ defmodule NodeWire.Session do
         {:reply, {:error, r}, s}
 
       {:fatal, r, s} ->
-        cleanup(:send_failed, s)
+        cleanup(send_failure(r, s), s)
         {:stop, :normal, {:error, r}, s}
     end
   end
@@ -149,7 +149,7 @@ defmodule NodeWire.Session do
           {:noreply, s}
 
         {:error, r, s} ->
-          NodeWire.Events.emit(:frame_rejected, s.conn, safe_reason(r))
+          NodeWire.Events.emit(:frame_rejected, s.conn, NodeWire.Events.reason(r))
           stop(r, s)
       end
     end)
@@ -678,11 +678,22 @@ defmodule NodeWire.Session do
 
     case result do
       {:ok, s} -> actions(s, rest)
-      {:error, r} -> {:error, r, s}
-      {:fatal, r, s} -> {:error, r, s}
+      {:error, r} -> {:error, send_failure(r, s), s}
+      {:fatal, r, s} -> {:error, send_failure(r, s), s}
       other -> other
     end
   end
+
+  # Converts a send result into the reason for closing the connection. A failed
+  # write means the link is gone, so clients must treat it as a transport loss.
+  defp send_failure({:outcome_unknown, :write_failed}, _), do: :transport_closed
+  defp send_failure({:outcome_unknown, _}, _), do: :send_failed
+  defp send_failure({:invalid_outbound, %NodeWire.Error{} = error}, _), do: error
+
+  defp send_failure({:invalid_outbound, code}, s),
+    do: %NodeWire.Error{stage: :outgoing_validation, code: code, connection_id: s.conn.id}
+
+  defp send_failure(reason, _), do: reason
 
   defp phase(s, next) do
     if next in s.c.phases[s.conn.phase].next do

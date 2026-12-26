@@ -404,7 +404,10 @@ session closes normally. Abrupt owner death falls back to `:transport_closed`.
 Remote CLOSE reasons are retained from the fixed control-protocol allowlist.
 Inbound codec, phase, validation, and callback failures use
 `%NodeWire.Error{stage: ..., code: ..., connection_id: ...}`. Outbound validation
-and packet errors return `{:error, {:invalid_outbound, error}}`. Callback
+and packet errors return `{:error, {:invalid_outbound, error}}` from public sends.
+When a handler returns such a send, the connection closes with that error as its
+reason, and a client does not retry automatically. A failed socket write closes
+with `:transport_closed`, which clients retry. Callback
 exceptions expose the callback name without its exception message or arguments.
 Structured callback rejection details are replaced with `:application_rejected`.
 

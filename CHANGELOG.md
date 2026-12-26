@@ -44,6 +44,13 @@ public API and behavior; internal refactors are included when they affect users.
   `null` as `nil` instead of `:null`. Update validators that match `:null` or
   `"nil"`. Until both peers are upgraded, an older sender still sends `"nil"` and
   an older receiver sees `:null`.
+- Clients reconnect after a socket write fails. The connection now closes with
+  `:transport_closed`; previously a failed `send` closed it with `:send_failed`,
+  and a failed handler send with an undocumented tuple, and neither was retried.
+- Invalid or oversized sends returned by a handler still close the connection, but
+  report the `NodeWire.Error` to the lifecycle observer, telemetry and
+  `NodeWire.Client.status/1` instead of `:internal_error` or a tuple.
+- `:frame_rejected` telemetry carries the failure instead of `:internal_error`.
 
 ### Added
 
