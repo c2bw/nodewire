@@ -701,7 +701,8 @@ defmodule NodeWire.Session do
 
       case invoke(s, :handle_phase_change, [s.conn.phase, next, conn, s.app]) do
         {:noreply, app} ->
-          NodeWire.Events.emit(:phase_changed, conn)
+          # publish/2 emits :phase_changed itself unless it announces :ready instead.
+          if next == s.c.ready, do: NodeWire.Events.emit(:phase_changed, conn)
           s = %{s | conn: conn, app: app}
           s = if next == s.c.ready, do: cancel(s, :readiness), else: s
           publish(s, if(next == s.c.ready, do: :ready, else: :phase_changed))

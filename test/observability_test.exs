@@ -5,6 +5,7 @@ defmodule NodeWire.ObservedHandler do
   defdelegate handle_negotiated(conn, state), to: NodeWire.TestHandler
   defdelegate handle_message(message, conn, state), to: NodeWire.TestHandler
   def handle_info(:crash, _, _), do: raise("must-stay-private")
+  def handle_info({:move_to, phase}, _, state), do: {:noreply, state, [{:phase, phase}]}
   defdelegate handle_info(message, conn, state), to: NodeWire.TestHandler
 
   def validate_message(:progress, _, _, _), do: {:error, :invalid_statistics}
@@ -170,6 +171,35 @@ defmodule NodeWire.ObservabilityTest do
     assert_receive {:nodewire, :disconnected, next, :server_shutdown}
     assert next.id == conn.id
     eventually(fn -> Client.status(client).reason == :server_shutdown end)
+  end
+
+  test "each phase transition emits one phase_changed event" do
+    test = self()
+    id = {__MODULE__, make_ref()}
+
+    :telemetry.attach(
+      id,
+      [:node_wire, :phase_changed],
+      fn _, _, metadata, _ -> send(test, {:phase_changed, metadata.role, metadata.phase}) end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(id) end)
+
+    phases =
+      update_in(TestTLS.phases(:server)[:states], fn states ->
+        states
+        |> put_in([:ready, :next], [:draining])
+        |> Map.put(:draining, %{incoming: [], outgoing: [], next: []})
+      end)
+
+    {_, _, conn, _} = pair(handler: NodeWire.ObservedHandler, phases: phases)
+    assert_receive {:phase_changed, :server, :ready}
+    refute_receive {:phase_changed, :server, _}, 50
+
+    assert :ok = Connection.notify(conn, {:move_to, :draining})
+    assert_receive {:phase_changed, :server, :draining}
+    refute_receive {:phase_changed, :server, _}, 50
   end
 
   test "telemetry includes message bytes, callback and write durations without payloads" do

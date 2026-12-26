@@ -51,6 +51,8 @@ public API and behavior; internal refactors are included when they affect users.
   report the `NodeWire.Error` to the lifecycle observer, telemetry and
   `NodeWire.Client.status/1` instead of `:internal_error` or a tuple.
 - `:frame_rejected` telemetry carries the failure instead of `:internal_error`.
+- `:phase_changed` telemetry is emitted once per transition. Transitions to a phase
+  other than ready previously emitted it twice.
 
 ### Added
 
