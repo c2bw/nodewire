@@ -3,10 +3,8 @@ defmodule NodeWire do
   Authenticated TLS connections between Elixir agents and servers.
 
   Define messages with `NodeWire.Protocol`, implement `NodeWire.Handler`, and
-  supervise a `NodeWire.Server` or `NodeWire.Client`. See the README for a
-  complete TLS echo example. Public sends use identity routing through the
-  server or the persistent client; asynchronous work uses
-  `NodeWire.Connection.notify/3` with a `NodeWire.Conn` snapshot.
+  supervise a `NodeWire.Server` or `NodeWire.Client`. The [README](readme.html)
+  has a complete example. This page lists every endpoint option and default.
 
   ## Endpoint options
 
@@ -41,17 +39,12 @@ defmodule NodeWire do
       the corresponding timer; other values must be positive integers.
     * `:send_timeout_ms` — 5,000; how long one socket write, including a
       heartbeat, may block before the connection closes. Raise it to send large
-      messages over slow links; see the README for how to choose a value.
+      messages over slow links; see [Sending messages](sending-messages.html).
     * `:limits` — positive integer overrides listed below.
-    * `:reconnect` — client `enabled: true, interval_ms: 20_000`. No application
-      messages are replayed. Authentication, trust and incompatibility failures
-      stop automatic retry; transport and readiness/heartbeat failures retry.
-      Missing capabilities and invalid handshakes also stop automatic retry and
-      cannot be overridden by `:reconnect_policy`. Duplicate identities retry by
-      default, since the server may still hold this client's lost connection;
-      set `duplicate_identity: :permanent` in `:reconnect_policy` to stop instead.
+    * `:reconnect` — client `enabled: true, interval_ms: 20_000`.
     * `:reconnect_policy` — client map of at most 32 reason atoms to `:transient`
-      or `:permanent`. It cannot override authentication or trust failures.
+      or `:permanent`. See [Connection lifecycle](connection-lifecycle.html) for
+      the defaults and the reasons it cannot override.
     * `:lifecycle_observer` — server PID or registered name receiving
       `{:nodewire, :connected | :ready | :disconnected, conn, reason}`. Delivery
       is best effort; reconcile with `NodeWire.Server.connections/1`.
@@ -76,26 +69,9 @@ defmodule NodeWire do
   and capabilities cannot fit `:max_handshake_packet_bytes`; raise that limit on
   both endpoints.
 
-  Admission counts the external Erlang representation of requests, options and
-  tracking tags. Encoded packet limits apply separately. A request above
-  `:max_pending_bytes` always returns `{:error, :busy}`.
-
-  JSON also bounds depth to eight and collections to 1,024 entries. Sends beyond
-  these bounds fail before writing. Increasing packet limits does not remove them.
-
-  ## Delivery and timeouts
-
-  Send `:ok` means a local SSL write and any post-send tracking have completed.
-  It does not acknowledge remote receipt or execution. `{:error, :busy}` means
-  admission refused the request before dispatch and is safe to retry.
-  `{:error, {:outcome_unknown, reason}}` means the operation may have executed;
-  do not automatically replay it. `:timeout_ms` defaults to 5,000 for dispatched
-  sends and notifications; admission and endpoint lookup have separate waits,
-  so this is not an end-to-end deadline.
-
-  Telemetry events use `[:node_wire, event]`. See the README's telemetry table
-  for measurements and metadata. Durations are native monotonic units. Handlers
-  run synchronously in the emitting process and must remain fast.
+  A request above `:max_pending_bytes` always returns `{:error, :busy}`. The JSON
+  codec has further fixed bounds. See [Sending messages](sending-messages.html)
+  for how these limits interact.
   """
 
   @typedoc "A declared message name and its application payload."

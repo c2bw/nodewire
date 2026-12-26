@@ -33,6 +33,7 @@ defmodule NodeWire.MixProject do
       name: "node_wire",
       files: [
         "lib",
+        "guides",
         ".formatter.exs",
         "mix.exs",
         "README.md",
@@ -52,7 +53,18 @@ defmodule NodeWire.MixProject do
       main: "readme",
       canonical: "https://hexdocs.pm/node_wire",
       source_ref: "v#{@version}",
-      extras: ["README.md", "CHANGELOG.md", "LICENSE"]
+      extras: [
+        "README.md",
+        "guides/protocols.md",
+        "guides/handlers-and-phases.md",
+        "guides/sending-messages.md",
+        "guides/connection-lifecycle.md",
+        "guides/tls.md",
+        "guides/telemetry.md",
+        "CHANGELOG.md",
+        "LICENSE"
+      ],
+      groups_for_extras: [Guides: ~r"^guides/"]
     ]
   end
 end

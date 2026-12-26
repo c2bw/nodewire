@@ -1,0 +1,85 @@
+# Sending messages
+
+Outside a handler, clients send to their server, and servers send to an identity:
+
+```elixir
+NodeWire.Client.send(MyApp.AgentClient, {:result, result})
+NodeWire.Server.send(MyApp.AgentServer, "agent-01", {:job, job})
+```
+
+Inside a handler, return a [`:send` action](handlers-and-phases.md#actions).
+
+## What the result means
+
+`:ok` means the message was handed to the local TLS connection. It does **not**
+mean the peer received or processed it. If you need to know, have the peer reply
+with a message of its own.
+
+NodeWire never resends messages, including after a reconnect.
+
+| Error | Meaning | Safe to retry? |
+| --- | --- | --- |
+| `:not_connected`, `:stale_connection` | No usable connection | Yes, once connected |
+| `:not_ready` | Setup hasn't finished | Yes, once ready |
+| `:busy` | Too much is already queued | Yes, after a pause |
+| `{:message_not_allowed, phase}` | Not allowed in this phase | No |
+| `{:invalid_outbound, error}` | Failed validation, encoding or a size limit | No, fix the message |
+| `{:outcome_unknown, reason}` | It may or may not have been sent | Only if a duplicate is harmless |
+
+`timeout_ms` (5 seconds by default) limits how long the caller waits for the
+connection process. When it expires you get `{:outcome_unknown, :timeout}`, and the
+message may still be sent.
+
+To update handler state after a write, pass `on_sent: tag`. The connection then
+calls `handle_sent/3` before returning `:ok`.
+
+## Queue limits
+
+Each connection accepts up to 256 pending requests or 16 MiB, whichever comes
+first. Beyond that, `send` and `notify` return `{:error, :busy}`. A notification
+counts until its `handle_info/3` callback finishes. Actions returned by handlers
+don't count.
+
+## Message size
+
+Messages can be up to 16 MiB, including an 8-byte header. To allow more, raise the
+limit on **both** endpoints:
+
+```elixir
+limits: [max_packet_bytes: 64 * 1024 * 1024]
+```
+
+This also raises the default queue limit to match. If you set `max_pending_bytes`
+yourself, keep it above your largest message; anything bigger always gets `:busy`.
+
+The sender only knows its own limit. If the receiver's is lower, `send` returns
+`:ok` and the receiver then closes the connection.
+
+JSON messages also have [nesting and collection limits](protocols.md#choosing-a-codec).
+
+## Large messages on slow links
+
+Everything on a connection is sent in order, so a large message holds up the
+heartbeats behind it. On a slow link this can close a working connection and lose
+the message, even after `send` returned `:ok`.
+
+**Splitting data into smaller messages is the best fix.** Otherwise, estimate how
+long your largest message takes on your slowest link and raise two timeouts:
+
+| Setting | Where | Set it above |
+| --- | --- | --- |
+| `send_timeout_ms` (default 5,000) | Sender | The transfer time |
+| `heartbeat: [receive_timeout_ms: ...]` (server default 30,000) | Receiver | The transfer time plus the sender's heartbeat interval |
+
+For example, 16 MiB at 5 Mbit/s takes about 27 seconds:
+
+```elixir
+# Client, sending
+send_timeout_ms: 40_000
+
+# Server, receiving
+heartbeat: [receive_timeout_ms: 60_000]
+```
+
+If several large messages can queue up, count them all. Longer timeouts also mean
+it takes longer to notice a dead connection.

@@ -1,0 +1,47 @@
+# TLS
+
+Every connection uses TLS. Pass Erlang's `:ssl` options under `transport`:
+
+```elixir
+# Server
+transport: {:tls, [port: 5000, options: [certfile: "server.pem", keyfile: "server.key"]]}
+
+# Client
+transport: {:tls, [host: "agents.example.com", port: 5000, options: [cacertfile: "ca.pem"]]}
+```
+
+The client checks that a CA in `cacertfile` signed the server's certificate and that
+the certificate matches `host`. A failed check stops the client from retrying.
+
+NodeWire sets the options for framing, active mode and send timeouts itself, and the
+client's `:server_name_indication` and `:customize_hostname_check`. Your values for
+those are ignored.
+
+## Turning off verification
+
+On a network you already trust, such as a VPN, a client can accept any server
+certificate:
+
+```elixir
+transport: {:tls, [host: "agents.internal", port: 5000, options: [verify: :verify_none]]}
+```
+
+> #### Credentials are exposed to impostors {: .warning}
+>
+> Traffic is still encrypted, but the client no longer knows who it is talking to.
+> Anyone who can intercept the connection can pose as the server and receive the
+> client's credentials.
+
+## Authenticating clients
+
+TLS proves the server's identity to the client. Your handler proves the client's:
+`handshake_data/2` sends credentials after TLS is established, and the server checks
+them in `authenticate/3`. Compare secrets in constant time. `:crypto.hash_equals/2`
+needs inputs of equal length, so hash both first:
+
+```elixir
+:crypto.hash_equals(:crypto.hash(:sha256, given), :crypto.hash(:sha256, expected))
+```
+
+The certificates in the repository's `test/fixtures/` have public private keys.
+Never deploy them.

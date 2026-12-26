@@ -96,7 +96,3 @@ Initial release.
 - Elixir 1.18 or later and Erlang/OTP 27 or later.
 - The `:telemetry` package. JSON uses OTP's built-in `:json` module, including
   for control messages when the application codec is ETF.
-
-Before publishing 0.1.0, replace “Unreleased” with its release date and tag the
-verified release commit as `v0.1.0`, matching the package version and HexDocs
-source reference.
