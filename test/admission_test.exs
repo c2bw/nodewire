@@ -93,7 +93,8 @@ defmodule NodeWire.AdmissionTest do
     {:ok, pid} = Admission.start_link(owner, max_pending_messages: 1, max_pending_bytes: 100)
     ref = Process.monitor(pid)
     send(owner, :finish)
-    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
+    # :noproc if the process exits before the monitor is established.
+    assert_receive {:DOWN, ^ref, :process, ^pid, reason} when reason in [:normal, :noproc]
     assert {:error, :stale_connection} = Admission.checkout(pid, 1)
   end
 
