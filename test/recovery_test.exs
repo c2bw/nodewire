@@ -48,6 +48,39 @@ defmodule NodeWire.RecoveryTest do
     assert Client.status(client).reason == nil
   end
 
+  test "a duplicate identity rejection retries until the stale connection is released" do
+    {_server, incumbent, client} = duplicate_client([])
+    eventually(fn -> Client.status(client).reason == :duplicate_identity end)
+
+    Process.exit(incumbent.owner, :kill)
+    eventually(fn -> match?(%{connection: %{phase: :ready}}, Client.status(client)) end)
+    assert Client.status(client).reason == nil
+  end
+
+  test "reconnect policy can make a duplicate identity rejection permanent" do
+    {server, incumbent, client} =
+      duplicate_client(reconnect_policy: %{duplicate_identity: :permanent})
+
+    eventually(fn -> Client.status(client).reason == :duplicate_identity end)
+
+    Process.exit(incumbent.owner, :kill)
+    eventually(fn -> Server.connections(server) == [] end)
+    refute_receive {:nodewire, :ready, _, _}, 300
+    assert %{state: :disconnected, reason: :duplicate_identity} = Client.status(client)
+  end
+
+  # Starts a second client whose identity is already held by a live connection.
+  defp duplicate_client(extra) do
+    server = start_supervised!({Server, TestTLS.server_opts(self())})
+    port = Server.port(server)
+    start_supervised!({Client, TestTLS.client_opts(self(), port)}, id: :incumbent)
+    assert_receive {:nodewire, :ready, incumbent, nil}, 2000
+
+    opts = [reconnect: [enabled: true, interval_ms: 50]] ++ extra
+    client = start_supervised!({Client, TestTLS.client_opts(self(), port, opts)}, id: :duplicate)
+    {server, incumbent, client}
+  end
+
   defp eventually(fun, attempts \\ 100)
   defp eventually(fun, 0), do: assert(fun.())
 

@@ -43,8 +43,10 @@ defmodule NodeWire do
     * `:reconnect` — client `enabled: true, interval_ms: 20_000`. No application
       messages are replayed. Authentication, trust and incompatibility failures
       stop automatic retry; transport and readiness/heartbeat failures retry.
-      Duplicate identities, missing capabilities and invalid handshakes also
-      stop automatic retry and cannot be overridden by `:reconnect_policy`.
+      Missing capabilities and invalid handshakes also stop automatic retry and
+      cannot be overridden by `:reconnect_policy`. Duplicate identities retry by
+      default, since the server may still hold this client's lost connection;
+      set `duplicate_identity: :permanent` in `:reconnect_policy` to stop instead.
     * `:reconnect_policy` — client map of at most 32 reason atoms to `:transient`
       or `:permanent`. It cannot override authentication or trust failures.
     * `:lifecycle_observer` — server PID or registered name receiving

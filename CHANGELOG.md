@@ -21,6 +21,10 @@ public API and behavior; internal refactors are included when they affect users.
 
 ### Fixed
 
+- Clients now retry after a `:duplicate_identity` rejection instead of stopping
+  permanently. After a network drop, the server can hold the lost connection
+  until its heartbeat timeout, which previously left the client disconnected.
+  Set `reconnect_policy: %{duplicate_identity: :permanent}` to stop instead.
 - Clients no longer terminate a connecting session with `:handshake_timeout`
   when the TLS deadline expires just as the TLS connection completes.
 

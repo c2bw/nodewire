@@ -172,7 +172,6 @@ defmodule NodeWire.Client do
     permanent = [
       :tls_verification_failed,
       :authentication_failed,
-      :duplicate_identity,
       :incompatible_protocol,
       :missing_capabilities,
       :invalid_handshake
@@ -191,7 +190,9 @@ defmodule NodeWire.Client do
            :readiness_timeout,
            :handshake_timeout,
            :connect_failed,
-           :server_busy
+           :server_busy,
+           # The server may still hold this client's previous, half-open connection.
+           :duplicate_identity
          ], do: :transient, else: :permanent
 
     r not in permanent and Map.get(policy, r, default) == :transient

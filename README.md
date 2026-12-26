@@ -341,9 +341,12 @@ retried or replayed. Errors before writing include `:not_connected`, `:not_ready
 caller timeout after dispatch. Treat these as potentially executed operations.
 
 The client survives session loss, resets handler state and uses generation-tagged
-fixed-delay reconnect timers (default 20,000 ms). Authentication, duplicate identity,
+fixed-delay reconnect timers (default 20,000 ms). Authentication,
 incompatible protocol and TLS verification failures stop automatic retry.
-Network failures and readiness/heartbeat timeouts retry. Explicit application
+Network failures and readiness/heartbeat timeouts retry. Duplicate identity
+rejections also retry, because the server may still hold the client's lost
+connection until its heartbeat timeout. To stop instead, set
+`reconnect_policy: %{duplicate_identity: :permanent}`. Explicit application
 rejection defaults to permanent. `reconnect_policy` is a bounded map of failure
 atoms to `:transient` / `:permanent`; it cannot override authentication or trust
 failures. `reconnect: [enabled: false]` disables automatic attempts.
