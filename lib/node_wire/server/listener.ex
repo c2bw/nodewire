@@ -1,6 +1,25 @@
 defmodule NodeWire.Server.Listener do
   @moduledoc false
   use GenServer
+  require Logger
+
+  # Resource exhaustion and per-connection network errors reported by accept.
+  # The listening socket is still usable, so existing connections must survive.
+  @transient_accept_errors [
+    :emfile,
+    :enfile,
+    :enobufs,
+    :enomem,
+    :system_limit,
+    :econnaborted,
+    :eproto,
+    :enetdown,
+    :enetunreach,
+    :ehostdown,
+    :ehostunreach
+  ]
+  @accept_retry_ms 100
+
   def start_link(arg), do: GenServer.start_link(__MODULE__, arg)
 
   def init({server, c}) do
@@ -27,16 +46,16 @@ defmodule NodeWire.Server.Listener do
   def format_status(_), do: %{state: :redacted}
 
   def handle_continue(:accept, s) do
-    parent = self()
     # The acceptor is linked to this listener; passive sockets are handed to bounded workers.
-    spawn_link(fn -> accept(s, parent) end)
+    spawn_link(fn -> accept(s, nil) end)
     {:noreply, s}
   end
 
   def handle_call(:port, _, s), do: {:reply, s.port, s}
   def terminate(_, s), do: :ssl.close(s.socket)
 
-  defp accept(s, parent) do
+  # `last_error` limits logging to once per run of identical failures.
+  defp accept(s, last_error) do
     case :ssl.transport_accept(s.socket) do
       {:ok, socket} ->
         tasks = NodeWire.Server.child(s.server, Task.Supervisor)
@@ -60,10 +79,17 @@ defmodule NodeWire.Server.Listener do
             discard(socket)
         end
 
-        accept(s, parent)
+        accept(s, nil)
 
       {:error, :closed} ->
         :ok
+
+      {:error, reason} when reason in @transient_accept_errors ->
+        if reason != last_error,
+          do: Logger.warning("nodewire cannot accept connections, retrying: #{reason}")
+
+        Process.sleep(@accept_retry_ms)
+        accept(s, reason)
 
       _ ->
         exit(:accept_failed)

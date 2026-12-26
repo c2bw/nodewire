@@ -25,6 +25,9 @@ public API and behavior; internal refactors are included when they affect users.
   permanently. After a network drop, the server can hold the lost connection
   until its heartbeat timeout, which previously left the client disconnected.
   Set `reconnect_policy: %{duplicate_identity: :permanent}` to stop instead.
+- Servers keep existing connections when accepting a new one fails temporarily,
+  for example when the VM runs out of file descriptors. The listener logs a
+  warning and retries; previously the whole server restarted.
 - Clients no longer terminate a connecting session with `:handshake_timeout`
   when the TLS deadline expires just as the TLS connection completes.
 
