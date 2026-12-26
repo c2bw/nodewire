@@ -13,8 +13,8 @@ defmodule NodeWire.MessageSizeTest do
   defp nested(depth), do: Enum.reduce(1..depth, 1, fn _, inner -> [inner] end)
   defp object(size), do: Map.new(1..size, &{"k#{&1}", &1})
 
-  test "JSON messages above 16 MiB arrive when the configured limits allow them" do
-    limits = [max_packet_bytes: 20_000_000, max_pending_bytes: 20_000_000]
+  test "JSON messages above 16 MiB arrive when max_packet_bytes allows them" do
+    limits = [max_packet_bytes: 20_000_000]
     {_server, client} = json_pair(limits: limits)
     payload = String.duplicate("a", 17_000_000)
 

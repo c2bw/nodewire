@@ -67,12 +67,15 @@ defmodule NodeWire do
   | `:max_connections` (server) | 1,024 |
   | `:max_handshakes` (server) | 128 |
   | `:max_pending_messages` (per connection) | 256 |
-  | `:max_pending_bytes` (per connection) | 16,777,216 |
+  | `:max_pending_bytes` (per connection) | 16,777,216, or `:max_packet_bytes` if larger |
+
+  Unknown limit names raise `ArgumentError`. A client also raises if its protocols
+  and capabilities cannot fit `:max_handshake_packet_bytes`; raise that limit on
+  both endpoints.
 
   Admission counts the external Erlang representation of requests, options and
-  tracking tags. Encoded packet limits apply separately, so raise
-  `:max_pending_bytes` along with `:max_packet_bytes` to send larger messages;
-  a request above `:max_pending_bytes` always returns `{:error, :busy}`.
+  tracking tags. Encoded packet limits apply separately. A request above
+  `:max_pending_bytes` always returns `{:error, :busy}`.
 
   JSON also bounds depth to eight and collections to 1,024 entries. Sends beyond
   these bounds fail before writing. Increasing packet limits does not remove them.

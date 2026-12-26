@@ -69,17 +69,24 @@ defmodule NodeWire.Config do
     if role == :client and Keyword.fetch!(tls, :verify) not in [:verify_peer, :verify_none],
       do: raise(ArgumentError, "client TLS verify must be :verify_peer or :verify_none")
 
+    overrides = Keyword.get(opts, :limits, [])
+    packet_bytes = Keyword.get(overrides, :max_packet_bytes, 16_777_216)
+
     defaults = [
-      max_packet_bytes: 16_777_216,
+      max_packet_bytes: packet_bytes,
       max_handshake_packet_bytes: 16_384,
       max_control_packet_bytes: 16_384,
       max_connections: 1024,
       max_handshakes: 128,
       max_pending_messages: 256,
-      max_pending_bytes: 16_777_216
+      # Follow a raised packet limit, so messages it allows can also be queued.
+      max_pending_bytes: max(16_777_216, packet_bytes)
     ]
 
-    limits = Keyword.merge(defaults, Keyword.get(opts, :limits, []))
+    unknown = Keyword.keys(overrides) -- Keyword.keys(defaults)
+    if unknown != [], do: raise(ArgumentError, "unknown limits: #{inspect(unknown)}")
+
+    limits = Keyword.merge(defaults, overrides)
 
     unless Enum.all?(limits, fn {_, n} -> is_integer(n) and n > 0 end),
       do: raise(ArgumentError, "invalid limits")
@@ -98,6 +105,8 @@ defmodule NodeWire.Config do
 
     unless NodeWire.Protocol.capabilities?(required),
       do: raise(ArgumentError, "invalid capabilities")
+
+    if role == :client, do: check_hello_size!(protocols, required, limits)
 
     policy = Keyword.get(opts, :reconnect_policy, %{})
 
@@ -140,6 +149,17 @@ defmodule NodeWire.Config do
       tls_timeout: Keyword.get(opts, :tls_handshake_timeout_ms, 5000),
       readiness_timeout: Keyword.get(opts, :readiness_timeout_ms, 35_000)
     }
+  end
+
+  # Credentials are only known when connecting, so this is the smallest HELLO.
+  defp check_hello_size!(protocols, required, limits) do
+    hello = NodeWire.Negotiation.hello(protocols, required, %{})
+    bytes = byte_size(NodeWire.Control.encode(:hello, hello))
+
+    if bytes > limits[:max_handshake_packet_bytes] do
+      raise ArgumentError,
+            "HELLO needs at least #{bytes} bytes; raise :max_handshake_packet_bytes on both endpoints"
+    end
   end
 
   defp reachable?(_, [], _, _), do: false

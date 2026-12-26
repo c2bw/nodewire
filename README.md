@@ -297,8 +297,8 @@ Public sends and notifications share a per-session admission limit of
 256 pending messages and 16,777,216 bytes. Configure these with
 `limits: [max_pending_messages: ..., max_pending_bytes: ...]`. Admission counts
 the Erlang external representation of the request, including send options and
-tracking tags. The encoded packet limit still applies independently. To send
-larger messages, raise both `max_packet_bytes` and `max_pending_bytes`: a request
+tracking tags. The encoded packet limit still applies independently. Raising
+`max_packet_bytes` also raises the default `max_pending_bytes` to match. A request
 above `max_pending_bytes` always returns `{:error, :busy}`.
 An overloaded connection returns `{:error, :busy}` before the payload enters
 the session mailbox. That rejection is safe to retry on the same connection.
@@ -314,7 +314,11 @@ coalescing policy.
 Control schemas additionally hard-cap offers at eight, capabilities at 32,
 credentials at 16 string fields and 4,096 encoded bytes (64-byte keys,
 1,024-byte values). Packet caps are installed in SSL before receiving frames.
-Configuring more than eight protocol versions raises `ArgumentError` at startup.
+Configuring more than eight protocol versions raises `ArgumentError` at startup,
+as do unknown limit names. A client also raises if its protocol versions and
+capabilities cannot fit `max_handshake_packet_bytes`; raise it on both endpoints.
+Credentials that push HELLO over that limit fail with `:invalid_handshake`, which
+stops automatic retry.
 
 ## Public APIs and delivery meaning
 

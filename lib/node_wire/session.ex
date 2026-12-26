@@ -306,7 +306,9 @@ defmodule NodeWire.Session do
       s = %{s | app: app}
 
       with true <- Control.valid?(:hello, hello),
-           :ok <- :ssl.send(s.socket, Control.encode(:hello, hello)),
+           frame = Control.encode(:hello, hello),
+           true <- byte_size(frame) <= s.c.limits[:max_handshake_packet_bytes],
+           :ok <- :ssl.send(s.socket, frame),
            {:ok, frame} <- :ssl.recv(s.socket, 0, s.c.handshake_timeout) do
         case Control.decode(frame, s.c.limits[:max_handshake_packet_bytes]) do
           {:ok, :accept, accept} ->
