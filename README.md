@@ -320,6 +320,32 @@ capabilities cannot fit `max_handshake_packet_bytes`; raise it on both endpoints
 Credentials that push HELLO over that limit fail with `:invalid_handshake`, which
 stops automatic retry.
 
+### Large messages on slow links
+
+Everything on a connection, including heartbeats, is sent in order. A message
+that takes a long time to transfer delays whatever follows it, which can trip two
+timeouts even though data is still flowing:
+
+- `send_timeout_ms` (default 5,000) on the sender. `send` can return `:ok` while
+  most of a message is still buffered locally. The next write then waits for the
+  buffer to drain, and the connection closes if that exceeds the timeout. The
+  buffered message is lost.
+- `heartbeat: [receive_timeout_ms: ...]` on the receiver (server default 30,000).
+  Only a heartbeat resets it, not a partly received message.
+
+Work out the transfer time of the most data you expect to be queued at once on
+your slowest link, then leave some margin:
+
+- Set the sender's `send_timeout_ms` above the transfer time.
+- Set the receiver's `receive_timeout_ms` above the transfer time plus the
+  sender's heartbeat interval (`send_interval_ms`, client default 10,000).
+
+For example, one 16 MiB message at 5 Mbit/s takes about 27 seconds. Use
+`send_timeout_ms: 40_000` on the client and
+`heartbeat: [receive_timeout_ms: 60_000]` on the server. Higher values also mean
+dead connections are noticed later, so prefer splitting large payloads into
+smaller messages where you can.
+
 ## Public APIs and delivery meaning
 
 ```elixir

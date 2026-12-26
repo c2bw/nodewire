@@ -17,7 +17,8 @@ defmodule NodeWire.Config do
     :required,
     :handshake_timeout,
     :tls_timeout,
-    :readiness_timeout
+    :readiness_timeout,
+    :send_timeout
   ]
 
   def build(opts, role) do
@@ -124,7 +125,8 @@ defmodule NodeWire.Config do
     deadlines = [
       Keyword.get(handshake, :timeout_ms, 10_000),
       Keyword.get(opts, :tls_handshake_timeout_ms, 5000),
-      Keyword.get(opts, :readiness_timeout_ms, 35_000)
+      Keyword.get(opts, :readiness_timeout_ms, 35_000),
+      Keyword.get(opts, :send_timeout_ms, 5000)
     ]
 
     unless Enum.all?(deadlines, &(is_integer(&1) and &1 > 0)) and
@@ -147,7 +149,8 @@ defmodule NodeWire.Config do
       required: required,
       handshake_timeout: Keyword.get(handshake, :timeout_ms, 10_000),
       tls_timeout: Keyword.get(opts, :tls_handshake_timeout_ms, 5000),
-      readiness_timeout: Keyword.get(opts, :readiness_timeout_ms, 35_000)
+      readiness_timeout: Keyword.get(opts, :readiness_timeout_ms, 35_000),
+      send_timeout: Keyword.get(opts, :send_timeout_ms, 5000)
     }
   end
 
@@ -185,7 +188,7 @@ defmodule NodeWire.Config do
       active: false,
       packet: 4,
       packet_size: max,
-      send_timeout: 5000,
+      send_timeout: c.send_timeout,
       send_timeout_close: true
     )
   end

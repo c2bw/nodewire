@@ -39,6 +39,9 @@ defmodule NodeWire do
     * `:heartbeat` — `send_interval_ms` and `receive_timeout_ms`. Client defaults
       are 10,000 and `nil`; server defaults are `nil` and 30,000. `nil` disables
       the corresponding timer; other values must be positive integers.
+    * `:send_timeout_ms` — 5,000; how long one socket write, including a
+      heartbeat, may block before the connection closes. Raise it to send large
+      messages over slow links; see the README for how to choose a value.
     * `:limits` — positive integer overrides listed below.
     * `:reconnect` — client `enabled: true, interval_ms: 20_000`. No application
       messages are replayed. Authentication, trust and incompatibility failures
@@ -55,7 +58,7 @@ defmodule NodeWire do
 
   SSL framing, active mode, packet limits and send timeouts are managed by
   NodeWire. Supplied `:active`, `:packet`, `:mode`, `:packet_size`, `:send_timeout`
-  and `:send_timeout_close` values are overridden.
+  and `:send_timeout_close` values are overridden; use `:send_timeout_ms` instead.
 
   ## Limits
 
@@ -134,6 +137,7 @@ defmodule NodeWire do
           | {:handshake, [{:timeout_ms, pos_integer()} | {:required_capabilities, [String.t()]}]}
           | {:tls_handshake_timeout_ms, pos_integer()}
           | {:readiness_timeout_ms, pos_integer()}
+          | {:send_timeout_ms, pos_integer()}
           | {:heartbeat, [{:send_interval_ms | :receive_timeout_ms, pos_integer() | nil}]}
           | {:limits, limits()}
           | {:reconnect, [{:enabled, boolean()} | {:interval_ms, pos_integer()}]}

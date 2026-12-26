@@ -39,6 +39,12 @@ public API and behavior; internal refactors are included when they affect users.
   `:invalid_handshake`. Previously the client retried forever with
   `:transport_closed`.
 
+### Added
+
+- `:send_timeout_ms` sets how long a socket write may block before the connection
+  closes. The default remains 5,000 ms. The README explains how to choose it and
+  the heartbeat timeout for large messages on slow links.
+
 ### Changed
 
 - Unknown names in `:limits` raise `ArgumentError` instead of being ignored.
