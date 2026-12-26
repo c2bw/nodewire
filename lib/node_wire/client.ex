@@ -83,6 +83,7 @@ defmodule NodeWire.Client do
          pid: nil,
          conn: nil,
          timer: nil,
+         deadline: nil,
          generation: make_ref(),
          enabled: true,
          reason: nil
@@ -94,8 +95,12 @@ defmodule NodeWire.Client do
   defp connect(s) do
     {:ok, pid} = NodeWire.Session.start({s.c, nil, self()})
     Process.monitor(pid)
-    timer = Process.send_after(self(), {:deadline, pid}, s.c.tls_timeout)
-    %{s | pid: pid, conn: nil, timer: timer, reason: nil}
+    arm(%{s | pid: pid, conn: nil, reason: nil}, s.c.tls_timeout)
+  end
+
+  defp arm(s, ms) do
+    ref = make_ref()
+    %{s | deadline: ref, timer: Process.send_after(self(), {:deadline, ref}, ms)}
   end
 
   @doc false
@@ -123,7 +128,7 @@ defmodule NodeWire.Client do
   @doc false
   def handle_info({:tls_connected, pid}, %{pid: pid} = s) do
     Process.cancel_timer(s.timer)
-    {:noreply, %{s | timer: Process.send_after(self(), {:deadline, pid}, s.c.handshake_timeout)}}
+    {:noreply, arm(s, s.c.handshake_timeout)}
   end
 
   def handle_info({:session, pid, conn}, %{pid: pid} = s) do
@@ -131,7 +136,8 @@ defmodule NodeWire.Client do
     {:noreply, %{s | conn: conn, reason: nil}}
   end
 
-  def handle_info({:deadline, pid}, %{pid: pid, conn: nil} = s) do
+  def handle_info({:deadline, ref}, %{deadline: ref, pid: pid, conn: nil} = s)
+      when is_pid(pid) do
     Process.exit(pid, :kill)
     {:noreply, %{s | reason: :handshake_timeout}}
   end
