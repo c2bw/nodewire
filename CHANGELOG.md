@@ -17,7 +17,14 @@ public API and behavior; internal refactors are included when they affect users.
 - Functions and modules hidden from the API documentation are implementation
   details and are not covered by the public API compatibility policy.
 
-## Unreleased
+## 0.1.1
+
+Mostly reliability fixes. Three changes can affect existing applications, so check
+them before upgrading:
+
+- JSON `nil` and `null` are handled differently.
+- Unknown names in `:limits` raise at startup.
+- Generated `decode/1` functions no longer cap input at 16 MiB.
 
 ### Fixed
 
