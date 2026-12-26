@@ -17,6 +17,13 @@ public API and behavior; internal refactors are included when they affect users.
 - Functions and modules hidden from the API documentation are implementation
   details and are not covered by the public API compatibility policy.
 
+## Unreleased
+
+### Fixed
+
+- Clients no longer terminate a connecting session with `:handshake_timeout`
+  when the TLS deadline expires just as the TLS connection completes.
+
 ## 0.1.0
 
 Initial release.
