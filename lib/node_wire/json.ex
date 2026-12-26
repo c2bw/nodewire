@@ -3,7 +3,11 @@ defmodule NodeWire.JSON do
   @max_depth 8
   @max_entries 1024
 
-  def encode(value), do: :json.encode(value) |> IO.iodata_to_binary()
+  def encode(value), do: :json.encode(value, &encode_value/2) |> IO.iodata_to_binary()
+
+  # OTP treats nil as an ordinary atom and would encode it as the string "nil".
+  defp encode_value(nil, _), do: "null"
+  defp encode_value(value, encoder), do: :json.encode_value(value, encoder)
 
   # Whether a peer's `decode/1` accepts the structure `encode/1` would produce.
   def encodable?(value), do: encodable?(value, 0)
@@ -43,6 +47,7 @@ defmodule NodeWire.JSON do
       end
 
       callbacks = %{
+        null: nil,
         object_start: start,
         object_push: fn k, v, {d, m} ->
           if Map.has_key?(m, k) or map_size(m) >= @max_entries, do: throw(:invalid_json)

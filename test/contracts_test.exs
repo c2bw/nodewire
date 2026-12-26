@@ -40,6 +40,19 @@ defmodule NodeWire.ContractsTest do
     assert {:ok, %{"a" => [%{"b" => true}]}} = NodeWire.JSON.decode(~s({"a":[{"b":true}]}))
   end
 
+  test "JSON maps nil to null in both directions at any depth" do
+    value = %{"a" => nil, "list" => [nil, %{"b" => nil}], "text" => "nil"}
+    assert {:ok, data} = NodeWire.Codec.encode(:json, value)
+    assert {:ok, ^value} = NodeWire.Codec.decode(:json, data)
+
+    assert NodeWire.Codec.encode(:json, nil) == {:ok, "null"}
+    assert NodeWire.Codec.encode(:json, :null) == {:ok, "null"}
+    assert NodeWire.Codec.decode(:json, "null") == {:ok, nil}
+
+    assert NodeWire.Codec.encode(:json, [true, false, :other]) ==
+             {:ok, ~s([true,false,"other"])}
+  end
+
   test "control schema and negotiation roundtrip" do
     hello = Negotiation.hello([TestProtocol], ["jobs.v1"], %{"token" => "secret"})
     assert {:ok, :hello, ^hello} = Control.decode(Control.encode(:hello, hello))

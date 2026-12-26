@@ -38,6 +38,12 @@ public API and behavior; internal refactors are included when they affect users.
   when protocols and capabilities alone exceed it, otherwise with
   `:invalid_handshake`. Previously the client retried forever with
   `:transport_closed`.
+- Clients no longer terminate a connecting session with `:handshake_timeout`
+  when the TLS deadline expires just as the TLS connection completes.
+- The JSON codec sends `nil` as `null` instead of the string `"nil"`, and decodes
+  `null` as `nil` instead of `:null`. Update validators that match `:null` or
+  `"nil"`. Until both peers are upgraded, an older sender still sends `"nil"` and
+  an older receiver sees `:null`.
 
 ### Added
 
@@ -49,8 +55,6 @@ public API and behavior; internal refactors are included when they affect users.
 
 - Unknown names in `:limits` raise `ArgumentError` instead of being ignored.
 - `:max_pending_bytes` defaults to `:max_packet_bytes` when that is above 16 MiB.
-- Clients no longer terminate a connecting session with `:handshake_timeout`
-  when the TLS deadline expires just as the TLS connection completes.
 
 ## 0.1.0
 

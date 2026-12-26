@@ -211,6 +211,8 @@ provide bounded domain validators for every inbound message. JSON rejects
 invalid UTF-8, duplicate keys (including escaped equivalents), trailing input,
 depth over eight, and collections over 1,024 entries during parsing. Sending JSON
 that breaks the key, depth or collection rules fails before anything is written.
+JSON `null` maps to `nil` in both directions. Other atoms except `true` and
+`false` are sent as strings, and map keys always arrive as strings.
 
 Inner frames are `<<"NW", 1, kind, code::16, 0::16, payload::binary>>`; TLS
 `packet: 4` supplies the separate length prefix. HEARTBEAT is exactly
