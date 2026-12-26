@@ -69,13 +69,25 @@ defmodule NodeWire.LoopbackTLSTest do
   end
 
   test "hung authentication is killed within native deadline" do
+    test = self()
+
+    :telemetry.attach(
+      "hung-authentication",
+      [:node_wire, :tls_connected],
+      fn _, _, metadata, _ -> send(test, {:tls_connected, metadata.role}) end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach("hung-authentication") end)
+
     {server, _} =
       pair(handler_args: %{test: self(), auth_sleep: 5000}, handshake: [timeout_ms: 80])
 
-    Process.sleep(250)
-    assert Server.connections(server) == []
+    assert_receive {:tls_connected, :server}, 2000
     supervisor = Server.child(server, DynamicSupervisor)
-    assert DynamicSupervisor.count_children(supervisor).active == 0
+    # Polls for about two seconds, well before the callback itself would return.
+    eventually(fn -> DynamicSupervisor.count_children(supervisor).active == 0 end)
+    assert Server.connections(server) == []
   end
 
   defp eventually(fun, attempts \\ 100)
