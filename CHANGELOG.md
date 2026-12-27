@@ -17,7 +17,7 @@ public API and behavior; internal refactors are included when they affect users.
 - Functions and modules hidden from the API documentation are implementation
   details and are not covered by the public API compatibility policy.
 
-## Unreleased
+## 0.1.3
 
 Agents now recover from more failures, and busy servers accept them faster. Check
 these before upgrading:

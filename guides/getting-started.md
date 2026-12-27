@@ -27,7 +27,7 @@ Save this as `demo.exs` in the same directory. The numbered parts are explained
 below.
 
 ```elixir
-Mix.install([{:node_wire, "~> 0.1.2"}])
+Mix.install([{:node_wire, "~> 0.1.3"}])
 
 # 1. The messages both sides share
 defmodule MyApp.Wire do
