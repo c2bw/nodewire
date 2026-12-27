@@ -112,11 +112,11 @@ defmodule NodeWire.HandlerSendTest do
     assert_receive {:reconnect_scheduled, :client, :transport_closed}, 3000
   end
 
-  test "a failing post-send hook in a handler send still stops the client" do
+  test "a failing post-send hook in a handler send is retried" do
     %{client: client, client_conn: conn} = pair([], reconnect: [enabled: true])
     assert :ok = Connection.notify(conn, {:actions, [{:send, {:result, %{}}, [tag: :crash]}]})
     assert_receive {:connection_closed, :client, :send_failed}, 1000
-    refute_receive {:reconnect_scheduled, _, _}, 200
+    assert_receive {:reconnect_scheduled, :client, :send_failed}, 1000
     assert Client.status(client).reason == :send_failed
   end
 

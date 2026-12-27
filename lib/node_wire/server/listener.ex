@@ -27,7 +27,11 @@ defmodule NodeWire.Server.Listener do
       try do
         :ssl.listen(
           Keyword.fetch!(c.transport, :port),
-          Keyword.put(NodeWire.Config.socket_options(c, :handshake), :reuseaddr, true)
+          NodeWire.Config.socket_options(c, :handshake)
+          |> Keyword.put(:reuseaddr, true)
+          # Erlang's default of 5 drops connections when many clients arrive together.
+          |> Keyword.put_new(:backlog, 1024)
+          |> Kernel.++(NodeWire.Config.extra_socket_options(c))
         )
       rescue
         _ -> {:error, :tls_configuration_failed}
@@ -37,6 +41,10 @@ defmodule NodeWire.Server.Listener do
       {:ok, socket} ->
         {:ok, {_, port}} = :ssl.sockname(socket)
         {:ok, %{server: server, c: c, socket: socket, port: port}, {:continue, :accept}}
+
+      # Socket errors, such as a port already in use or not permitted.
+      {:error, reason} when is_atom(reason) ->
+        {:stop, reason}
 
       _ ->
         {:stop, :tls_configuration_failed}
@@ -76,6 +84,7 @@ defmodule NodeWire.Server.Listener do
             end
 
           _ ->
+            refused(s, :max_handshakes)
             discard(socket)
         end
 
@@ -94,6 +103,12 @@ defmodule NodeWire.Server.Listener do
       _ ->
         exit(:accept_failed)
     end
+  end
+
+  # Connections that end before a session exists would otherwise leave no trace.
+  defp refused(s, reason) do
+    conn = %NodeWire.Conn{role: :server, endpoint: NodeWire.Config.endpoint(s.c)}
+    NodeWire.Events.emit(:connection_refused, conn, reason)
   end
 
   # Closing an unstarted TLS state machine may postpone the close call. Changing
@@ -138,6 +153,7 @@ defmodule NodeWire.Server.Listener do
               end
 
             {:error, :max_children} ->
+              refused(s, :max_connections)
               :ssl.send(socket, NodeWire.Control.encode(:reject, %{"code" => "server_busy"}))
               :ssl.close(socket, 0)
 
@@ -146,6 +162,7 @@ defmodule NodeWire.Server.Listener do
           end
 
         _ ->
+          refused(s, :tls_handshake_failed)
           :ssl.close(socket, 0)
       end
     catch

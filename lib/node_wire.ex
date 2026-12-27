@@ -46,10 +46,12 @@ defmodule NodeWire do
       `:send_timeout_ms` if larger. `nil` leaves it to the operating system. See
       [Connection lifecycle](connection-lifecycle.html#detecting-a-lost-server).
     * `:limits` — positive integer overrides listed below.
-    * `:reconnect` — client `enabled: true, interval_ms: 20_000`.
+    * `:reconnect` — client `enabled: true, initial_interval_ms: 1_000,
+      interval_ms: 20_000`. Retry delays double from the first value up to the
+      second, with some randomness.
     * `:reconnect_policy` — client map of at most 32 reason atoms to `:transient`
-      or `:permanent`. See [Connection lifecycle](connection-lifecycle.html) for
-      the defaults and the reasons it cannot override.
+      or `:permanent`. Every reason is retried by default. See
+      [Connection lifecycle](connection-lifecycle.html#reconnecting).
     * `:lifecycle_observer` — server PID or registered name receiving
       `{:nodewire, :connected | :ready | :disconnected, conn, reason}`. Delivery
       is best effort; reconcile with `NodeWire.Server.connections/1`.
@@ -57,6 +59,9 @@ defmodule NodeWire do
   SSL framing, active mode, packet limits and send timeouts are managed by
   NodeWire. Supplied `:active`, `:packet`, `:mode`, `:packet_size`, `:send_timeout`
   and `:send_timeout_close` values are overridden; use `:send_timeout_ms` instead.
+  `:nodelay` defaults to `true`, and a server's `:backlog` to 1,024.
+
+  Unknown options, and options for the other kind of endpoint, raise `ArgumentError`.
 
   ## Limits
 
@@ -66,7 +71,7 @@ defmodule NodeWire do
   | `:max_handshake_packet_bytes` | 16,384 |
   | `:max_control_packet_bytes` | 16,384 |
   | `:max_connections` (server) | 1,024 |
-  | `:max_handshakes` (server) | 128 |
+  | `:max_handshakes` (server) | 1,024 |
   | `:max_pending_messages` (per connection) | 256 |
   | `:max_pending_bytes` (per connection) | 16,777,216, or `:max_packet_bytes` if larger |
 
@@ -95,7 +100,7 @@ defmodule NodeWire do
            [
              {:host, String.t() | charlist()}
              | {:port, :inet.port_number()}
-             | {:options, keyword()}
+             | {:options, [:ssl.tls_option() | :gen_tcp.option() | atom()]}
            ]}
   @typedoc "Positive integer overrides for packet, concurrency and admission limits."
   @type limits :: [
@@ -122,7 +127,8 @@ defmodule NodeWire do
           | {:tcp_user_timeout_ms, pos_integer() | nil}
           | {:heartbeat, [{:send_interval_ms | :receive_timeout_ms, pos_integer() | nil}]}
           | {:limits, limits()}
-          | {:reconnect, [{:enabled, boolean()} | {:interval_ms, pos_integer()}]}
+          | {:reconnect,
+             [{:enabled, boolean()} | {:initial_interval_ms | :interval_ms, pos_integer()}]}
           | {:reconnect_policy, %{optional(atom()) => :transient | :permanent}}
           | {:lifecycle_observer, pid() | atom()}
         ]

@@ -68,7 +68,8 @@ defmodule NodeWire.Client do
   @doc """
   Kills any existing session and starts a fresh asynchronous connection attempt.
 
-  Re-enables attempts after `disconnect/1` or a permanent failure. The configured
+  Re-enables attempts after `disconnect/1` or a permanent failure, and restarts the
+  retry delay from its shortest. The configured
   automatic reconnect policy still applies to later failures. Exits if unavailable.
   """
   @spec reconnect(GenServer.server()) :: :ok
@@ -86,7 +87,9 @@ defmodule NodeWire.Client do
          deadline: nil,
          generation: make_ref(),
          enabled: true,
-         reason: nil
+         reason: nil,
+         attempts: 0,
+         connected_at: nil
        }, {:continue, :connect}}
 
   @doc false
@@ -95,7 +98,7 @@ defmodule NodeWire.Client do
   defp connect(s) do
     {:ok, pid} = NodeWire.Session.start({s.c, nil, self()})
     Process.monitor(pid)
-    arm(%{s | pid: pid, conn: nil, reason: nil}, s.c.tls_timeout)
+    arm(%{s | pid: pid, conn: nil, reason: nil, connected_at: nil}, s.c.tls_timeout)
   end
 
   defp arm(s, ms) do
@@ -122,7 +125,7 @@ defmodule NodeWire.Client do
 
   def handle_call(:reconnect, _, s) do
     if s.pid, do: Process.exit(s.pid, :kill)
-    {:reply, :ok, connect(%{s | enabled: true, generation: make_ref()})}
+    {:reply, :ok, connect(%{s | enabled: true, generation: make_ref(), attempts: 0})}
   end
 
   @doc false
@@ -133,7 +136,8 @@ defmodule NodeWire.Client do
 
   def handle_info({:session, pid, conn}, %{pid: pid} = s) do
     Process.cancel_timer(s.timer)
-    {:noreply, %{s | conn: conn, reason: nil}}
+    connected_at = s.connected_at || System.monotonic_time(:millisecond)
+    {:noreply, %{s | conn: conn, reason: nil, connected_at: connected_at}}
   end
 
   def handle_info({:deadline, ref}, %{deadline: ref, pid: pid, conn: nil} = s)
@@ -146,21 +150,18 @@ defmodule NodeWire.Client do
 
   def handle_info({:DOWN, _, :process, pid, _}, %{pid: pid} = s) do
     Process.cancel_timer(s.timer)
-    conn = s.conn || %NodeWire.Conn{role: :client, endpoint: Keyword.get(s.c.opts, :name)}
+    conn = s.conn || %NodeWire.Conn{role: :client, endpoint: NodeWire.Config.endpoint(s.c)}
     s = %{s | pid: nil, conn: nil, reason: s.reason || :transport_closed}
-    reconnect = Keyword.get(s.c.opts, :reconnect, [])
 
-    if s.enabled and Keyword.get(reconnect, :enabled, true) and retry?(s.reason, s.c) do
+    if s.enabled and s.c.reconnect[:enabled] and retry?(s.reason, s.c) do
+      attempt = attempts(s)
       NodeWire.Events.emit(:reconnect_scheduled, conn, s.reason)
-
-      Process.send_after(
-        self(),
-        {:retry, s.generation},
-        Keyword.get(reconnect, :interval_ms, 20_000)
-      )
+      delay = retry_delay(attempt, s.c.reconnect)
+      Process.send_after(self(), {:retry, s.generation}, delay)
+      {:noreply, %{s | attempts: attempt + 1}}
+    else
+      {:noreply, s}
     end
-
-    {:noreply, s}
   end
 
   def handle_info({:retry, gen}, %{generation: gen, pid: nil, enabled: true} = s),
@@ -168,35 +169,31 @@ defmodule NodeWire.Client do
 
   def handle_info(_, s), do: {:noreply, s}
 
-  defp retry?(r, c) do
-    permanent = [
-      :tls_verification_failed,
-      :authentication_failed,
-      :incompatible_protocol,
-      :missing_capabilities,
-      :invalid_handshake
-    ]
-
+  # Only a policy stops retries: a client that gives up stays offline until
+  # someone intervenes, even if the cause was temporary.
+  defp retry?(reason, c) do
+    key = if is_struct(reason, NodeWire.Error), do: reason.code, else: reason
     policy = Keyword.get(c.opts, :reconnect_policy, %{})
-
-    default =
-      if r in [
-           nil,
-           :transport_closed,
-           :remote_closed,
-           :normal,
-           :server_shutdown,
-           :heartbeat_timeout,
-           :readiness_timeout,
-           :handshake_timeout,
-           :connect_failed,
-           :server_busy,
-           # The server may still hold this client's previous, half-open connection.
-           :duplicate_identity
-         ], do: :transient, else: :permanent
-
-    r not in permanent and Map.get(policy, r, default) == :transient
+    Map.get(policy, key, :transient) == :transient
   end
+
+  @doc false
+  # Doubles from the initial delay up to interval_ms. The random half keeps clients
+  # that lost the same server from all returning at once.
+  def retry_delay(attempt, reconnect) do
+    longest = reconnect[:interval_ms]
+    delay = min(reconnect[:initial_interval_ms] * 2 ** min(attempt, 30), longest)
+    shortest = max(div(delay, 2), 1)
+    shortest + :rand.uniform(delay - shortest + 1) - 1
+  end
+
+  # Short-lived connections count as failures, so one that keeps crashing backs off.
+  defp attempts(%{connected_at: at} = s) when is_integer(at) do
+    lasted = System.monotonic_time(:millisecond) - at
+    if lasted >= s.c.reconnect[:interval_ms], do: 0, else: s.attempts
+  end
+
+  defp attempts(s), do: s.attempts
 
   @doc false
   def terminate(_, s), do: if(s.pid, do: Process.exit(s.pid, :kill))

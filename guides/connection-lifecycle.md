@@ -34,40 +34,50 @@ time to time if you keep your own list.
 
 ## Reconnecting
 
-Clients retry every 20 seconds by default:
+A client that loses its connection, or can't make one, keeps trying. The first retry
+comes within a second. Each later wait is about twice as long, up to 20 seconds, and
+partly random so that agents don't all return at once:
 
 ```elixir
-reconnect: [enabled: true, interval_ms: 20_000]
+reconnect: [initial_interval_ms: 1_000, interval_ms: 20_000]
 ```
 
-Whether a client retries depends on why the connection ended:
+The delay starts over once a connection has lasted at least `interval_ms`. Set
+`enabled: false` to turn retries off.
 
-| Reason | Retries? | Can be changed? |
-| --- | --- | --- |
-| `:transport_closed`, `:connect_failed`, `:server_busy` | Yes | Yes |
-| `:handshake_timeout`, `:readiness_timeout`, `:heartbeat_timeout` | Yes | Yes |
-| `:duplicate_identity` | Yes | Yes |
-| `:normal`, `:server_shutdown` (closed by the server) | Yes | Yes |
-| `:authentication_failed`, `:tls_verification_failed` | No | No |
-| `:incompatible_protocol`, `:missing_capabilities`, `:invalid_handshake` | No | No |
-| Other reason atoms, such as `:application_rejected` | No | Yes |
-| A `NodeWire.Error`, such as a rejected message | No | No |
+`NodeWire.Client.status/1` shows why the last connection ended:
 
-Change the default for a reason with `reconnect_policy`:
+| Reason | Meaning |
+| --- | --- |
+| `:connect_failed`, `:transport_closed` | The server couldn't be reached, or the connection was lost |
+| `:tls_verification_failed` | The server's certificate wasn't accepted |
+| `:tls_handshake_failed` | TLS failed for another reason, such as no shared TLS version |
+| `:authentication_failed`, `:duplicate_identity` | The server refused this client |
+| `:incompatible_protocol`, `:missing_capabilities` | No shared [protocol version](protocols.md#changing-a-protocol) or capability |
+| `:invalid_handshake` | The two sides couldn't understand each other's setup messages |
+| `:server_busy` | The server has reached `max_connections` |
+| `:handshake_timeout`, `:readiness_timeout`, `:heartbeat_timeout` | A deadline passed |
+| `:normal`, `:server_shutdown`, `:protocol_error` | The server closed the connection |
+| `:application_rejected` | Your handler returned `{:stop, reason, state}` or refused to connect |
+| A `NodeWire.Error` | A message was rejected or a callback crashed |
+
+### Giving up
+
+To stop retrying after a particular reason, mark it as permanent:
 
 ```elixir
-reconnect_policy: %{duplicate_identity: :permanent, maintenance: :transient}
+reconnect_policy: %{authentication_failed: :permanent, maintenance: :permanent}
 ```
 
-A client handler can use its own reason, such as `:maintenance`, by returning
-`{:stop, :maintenance, state}`. Reasons not in the policy become
-`:application_rejected`.
+- For a `NodeWire.Error`, use its `code`. That is the callback's name after a crash,
+  such as `:handle_message`.
+- A handler can use its own reason, such as `:maintenance` above, by returning
+  `{:stop, :maintenance, state}`. Reasons not in the policy become
+  `:application_rejected`.
 
-After a permanent failure, call `NodeWire.Client.reconnect/1` to try again.
-`NodeWire.Client.disconnect/1` stops a client until then.
-`NodeWire.Server.disconnect/3` closes the current connection with `:normal`, so the
-client comes back. If you pass a reason of your own, the client sees
-`:protocol_error` and doesn't retry.
+After a permanent failure the client process keeps running but stays offline until you
+call `NodeWire.Client.reconnect/1`. `NodeWire.Client.disconnect/1` also stops a client
+until then. `NodeWire.Server.disconnect/3` only closes the current connection.
 
 ## Identities
 

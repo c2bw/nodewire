@@ -12,6 +12,7 @@ defmodule NodeWire.Config do
     :ready,
     :transport,
     :tls,
+    :socket_flags,
     :limits,
     :heartbeat,
     :required,
@@ -19,10 +20,29 @@ defmodule NodeWire.Config do
     :tls_timeout,
     :readiness_timeout,
     :send_timeout,
-    :tcp_user_timeout
+    :tcp_user_timeout,
+    :reconnect
   ]
 
+  @options [
+    :name,
+    :protocols,
+    :handler,
+    :handler_args,
+    :phases,
+    :transport,
+    :handshake,
+    :tls_handshake_timeout_ms,
+    :readiness_timeout_ms,
+    :send_timeout_ms,
+    :heartbeat,
+    :limits
+  ]
+  @client_options [:reconnect, :reconnect_policy, :tcp_user_timeout_ms]
+  @server_options [:lifecycle_observer]
+
   def build(opts, role) do
+    check_options!(opts, role)
     protocols = NodeWire.Negotiation.validate!(Keyword.fetch!(opts, :protocols))
     handler = Keyword.fetch!(opts, :handler)
     Code.ensure_loaded!(handler)
@@ -65,7 +85,14 @@ defmodule NodeWire.Config do
       do: raise(ArgumentError, "ready phase unreachable")
 
     {:tls, transport} = Keyword.fetch!(opts, :transport)
-    tls = Keyword.get(transport, :options, [])
+    check_keys!(transport, [:host, :port, :options], "transport options")
+
+    # Erlang socket options may be bare atoms such as :inet6, which Keyword rejects.
+    {tls, socket_flags} =
+      transport
+      |> Keyword.get(:options, [])
+      |> Enum.split_with(&match?({key, _} when is_atom(key), &1))
+
     tls = if role == :client, do: Keyword.put_new(tls, :verify, :verify_peer), else: tls
 
     if role == :client and Keyword.fetch!(tls, :verify) not in [:verify_peer, :verify_none],
@@ -79,15 +106,13 @@ defmodule NodeWire.Config do
       max_handshake_packet_bytes: 16_384,
       max_control_packet_bytes: 16_384,
       max_connections: 1024,
-      max_handshakes: 128,
+      max_handshakes: 1024,
       max_pending_messages: 256,
       # Follow a raised packet limit, so messages it allows can also be queued.
       max_pending_bytes: max(16_777_216, packet_bytes)
     ]
 
-    unknown = Keyword.keys(overrides) -- Keyword.keys(defaults)
-    if unknown != [], do: raise(ArgumentError, "unknown limits: #{inspect(unknown)}")
-
+    check_keys!(overrides, Keyword.keys(defaults), "limits")
     limits = Keyword.merge(defaults, overrides)
 
     unless Enum.all?(limits, fn {_, n} -> is_integer(n) and n > 0 end),
@@ -116,11 +141,17 @@ defmodule NodeWire.Config do
              Enum.all?(policy, fn {k, v} -> is_atom(k) and v in [:transient, :permanent] end),
            do: raise(ArgumentError, "invalid reconnect policy")
 
-    reconnect = Keyword.get(opts, :reconnect, [])
+    reconnect =
+      Keyword.merge(
+        [enabled: true, initial_interval_ms: 1000, interval_ms: 20_000],
+        Keyword.get(opts, :reconnect, [])
+      )
 
-    unless is_boolean(Keyword.get(reconnect, :enabled, true)) and
-             is_integer(Keyword.get(reconnect, :interval_ms, 20_000)) and
-             Keyword.get(reconnect, :interval_ms, 20_000) > 0,
+    unless is_boolean(reconnect[:enabled]) and
+             Enum.all?(
+               [reconnect[:initial_interval_ms], reconnect[:interval_ms]],
+               &(is_integer(&1) and &1 > 0)
+             ),
            do: raise(ArgumentError, "invalid reconnect configuration")
 
     send_timeout = Keyword.get(opts, :send_timeout_ms, 5000)
@@ -153,6 +184,7 @@ defmodule NodeWire.Config do
       ready: ready,
       transport: transport,
       tls: tls,
+      socket_flags: socket_flags,
       limits: limits,
       heartbeat: hb,
       required: required,
@@ -160,8 +192,34 @@ defmodule NodeWire.Config do
       tls_timeout: Keyword.get(opts, :tls_handshake_timeout_ms, 5000),
       readiness_timeout: Keyword.get(opts, :readiness_timeout_ms, 35_000),
       send_timeout: send_timeout,
-      tcp_user_timeout: tcp_user_timeout
+      tcp_user_timeout: tcp_user_timeout,
+      reconnect: reconnect
     }
+  end
+
+  defp check_options!(opts, role) do
+    {unsupported, other} =
+      if role == :client,
+        do: {@server_options, @client_options},
+        else: {@client_options, @server_options}
+
+    check_keys!(opts, @options ++ other ++ unsupported, "options")
+    misplaced = Enum.filter(Keyword.keys(opts), &(&1 in unsupported))
+
+    if misplaced != [],
+      do: raise(ArgumentError, "options not supported on a #{role}: #{inspect(misplaced)}")
+
+    for {name, keys} <- [
+          heartbeat: [:send_interval_ms, :receive_timeout_ms],
+          handshake: [:timeout_ms, :required_capabilities],
+          reconnect: [:enabled, :initial_interval_ms, :interval_ms]
+        ],
+        do: check_keys!(Keyword.get(opts, name, []), keys, "#{name} options")
+  end
+
+  defp check_keys!(opts, known, what) do
+    unknown = Enum.reject(Keyword.keys(opts), &(&1 in known))
+    if unknown != [], do: raise(ArgumentError, "unknown #{what}: #{inspect(unknown)}")
   end
 
   # Credentials are only known when connecting, so this is the smallest HELLO.
@@ -185,6 +243,12 @@ defmodule NodeWire.Config do
       )
   end
 
+  # The name used in snapshots and telemetry.
+  def endpoint(c) do
+    name = Keyword.get(c.opts, :name)
+    if is_atom(name), do: name, else: :unnamed
+  end
+
   def socket_options(c, stage) do
     max =
       if stage == :handshake,
@@ -193,6 +257,8 @@ defmodule NodeWire.Config do
 
     c.tls
     |> Keyword.drop([:active, :packet, :mode, :packet_size])
+    # Otherwise a small message can wait 40 ms for the peer to acknowledge the last one.
+    |> Keyword.put_new(:nodelay, true)
     |> Keyword.merge(
       mode: :binary,
       active: false,
@@ -203,9 +269,14 @@ defmodule NodeWire.Config do
     )
   end
 
+  # Bare flags and raw options are not keyword pairs: append them after any Keyword
+  # operations on socket_options/2.
+  def extra_socket_options(c), do: c.socket_flags ++ tcp_user_timeout_option(c)
+
   # TCP_USER_TIMEOUT. The option numbers are Linux's, so other systems are skipped.
-  # Raw options are not keyword pairs: append them after any Keyword operations.
-  def tcp_user_timeout_option(%{tcp_user_timeout: ms}) do
+  defp tcp_user_timeout_option(%{role: :server}), do: []
+
+  defp tcp_user_timeout_option(%{tcp_user_timeout: ms}) do
     if ms && :os.type() == {:unix, :linux},
       do: [{:raw, 6, 18, <<ms::native-32>>}],
       else: []

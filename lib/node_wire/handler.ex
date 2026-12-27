@@ -30,8 +30,8 @@ defmodule NodeWire.Handler do
 
   Exceptions and invalid returns close the connection. Details of a rejection are
   not reported. A `{:stop, reason, state}` reason becomes `:application_rejected`
-  unless it is an atom listed in `:reconnect_policy`. TLS verification and
-  authentication failures are never retried.
+  unless it is an atom listed in `:reconnect_policy`. Clients reconnect after any of
+  these unless the policy says otherwise.
   """
 
   @type state :: term()

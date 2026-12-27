@@ -95,8 +95,7 @@ defmodule NodeWire.Server do
   after which the outcome is unknown. Returns `{:error, :not_connected}` if there is
   no such connection.
 
-  By default the client reconnects, except after `:client_shutdown` or
-  `:protocol_error`, which stop it until `NodeWire.Client.reconnect/1` is called.
+  The client reconnects unless its `:reconnect_policy` marks the reason permanent.
   """
   @spec disconnect(Supervisor.supervisor(), String.t(), atom()) ::
           :ok | {:error, :not_connected | {:outcome_unknown, :timeout}}

@@ -17,6 +17,47 @@ public API and behavior; internal refactors are included when they affect users.
 - Functions and modules hidden from the API documentation are implementation
   details and are not covered by the public API compatibility policy.
 
+## Unreleased
+
+Agents now recover from more failures, and busy servers accept them faster. Check
+these before upgrading:
+
+- Clients retry after every failure. If you relied on one stopping, mark it
+  `:permanent` in `:reconnect_policy`.
+- Unknown or misplaced options raise at startup.
+
+### Added
+
+- `initial_interval_ms` in `:reconnect`: the longest wait before the first retry.
+- `:connection_refused` telemetry when a server turns a connection away because TLS
+  failed or a limit was reached.
+- Socket options without a value, such as `:inet6`, are accepted in the transport
+  `:options`.
+
+### Changed
+
+- Clients retry after every failure by default, including handler crashes, refused
+  credentials, failed certificate checks and incompatible protocols. Previously these
+  stopped the client until `NodeWire.Client.reconnect/1` was called.
+- `:reconnect_policy` applies to every reason, and to a `NodeWire.Error` by its `code`.
+- Retry delays start at up to one second and double up to `interval_ms`, with some
+  randomness. Previously every retry waited exactly `interval_ms`.
+- Unknown options raise `ArgumentError`, as do `:reconnect`, `:reconnect_policy` and
+  `:tcp_user_timeout_ms` on a server and `:lifecycle_observer` on a client. They were
+  ignored before.
+- Servers queue up to 1,024 incoming connections instead of 5, subject to the
+  operating system's limit, and `:max_handshakes` defaults to 1,024 instead of 128.
+  Large groups of agents reconnect much faster.
+- `:nodelay` is on by default, which removes a delay of about 40 ms when small messages
+  are sent in a row.
+
+### Fixed
+
+- A server that can't open its port reports the cause, such as `:eaddrinuse`, instead
+  of `:tls_configuration_failed`.
+- TLS failures unrelated to the certificate, such as no shared TLS version, are
+  reported as `:tls_handshake_failed` instead of `:tls_verification_failed`.
+
 ## 0.1.2
 
 ### Added

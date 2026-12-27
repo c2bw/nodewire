@@ -52,7 +52,7 @@ defmodule NodeWire.LoopbackTLSTest do
     assert {:ok, ^incumbent} = Server.connection(server, "node-01")
   end
 
-  test "invalid authentication is permanent" do
+  test "invalid authentication is refused" do
     {server, client} = pair([], handler_args: %{test: self(), token: "wrong"})
     eventually(fn -> Client.status(client).reason == :authentication_failed end)
     assert Server.connections(server) == []

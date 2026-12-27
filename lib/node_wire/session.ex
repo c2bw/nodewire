@@ -7,8 +7,6 @@ defmodule NodeWire.Session do
 
   def init({c, registry, manager}) do
     if manager, do: Process.monitor(manager)
-    name = Keyword.get(c.opts, :name)
-
     {:ok, admission} = NodeWire.Admission.start_link(self(), c.limits)
 
     conn = %NodeWire.Conn{
@@ -16,7 +14,7 @@ defmodule NodeWire.Session do
       owner: self(),
       admission: admission,
       role: c.role,
-      endpoint: if(is_atom(name), do: name, else: :unnamed)
+      endpoint: NodeWire.Config.endpoint(c)
     }
 
     s = %{
@@ -45,7 +43,7 @@ defmodule NodeWire.Session do
         |> Keyword.put(:customize_hostname_check,
           match_fun: :public_key.pkix_verify_hostname_match_fun(:https)
         )
-        |> Kernel.++(NodeWire.Config.tcp_user_timeout_option(s.c))
+        |> Kernel.++(NodeWire.Config.extra_socket_options(s.c))
 
       case :ssl.connect(host, Keyword.fetch!(s.c.transport, :port), options, s.c.tls_timeout) do
         {:ok, socket} ->
@@ -59,13 +57,27 @@ defmodule NodeWire.Session do
           end
 
         {:error, reason} ->
-          stop(if(tls_error?(reason), do: :tls_verification_failed, else: :connect_failed), s)
+          stop(connect_error(reason), s)
       end
     end)
   end
 
-  defp tls_error?({:tls_alert, _}), do: true
-  defp tls_error?(_), do: false
+  # A failed hostname check is reported by :ssl as a handshake failure.
+  @verification_alerts [
+    :bad_certificate,
+    :unsupported_certificate,
+    :certificate_revoked,
+    :certificate_expired,
+    :certificate_unknown,
+    :unknown_ca,
+    :handshake_failure
+  ]
+
+  defp connect_error({:tls_alert, {alert, _}}) when alert in @verification_alerts,
+    do: :tls_verification_failed
+
+  defp connect_error({:tls_alert, _}), do: :tls_handshake_failed
+  defp connect_error(_), do: :connect_failed
 
   def handle_call({:bootstrap, socket}, {worker, _}, s) do
     Process.link(worker)

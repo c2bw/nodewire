@@ -11,11 +11,28 @@ transport: {:tls, [host: "agents.example.com", port: 5000, options: [cacertfile:
 ```
 
 The client checks that a CA in `cacertfile` signed the server's certificate and that
-the certificate matches `host`. A failed check stops the client from retrying.
+the certificate matches `host`. If either check fails, the client sends no credentials
+and tries again later.
 
 NodeWire sets the options for framing, active mode and send timeouts itself, and the
 client's `:server_name_indication` and `:customize_hostname_check`. Your values for
 those are ignored.
+
+## Renewing certificates
+
+Replace the certificate and key files in place. New connections use them within a few
+minutes, because Erlang caches the files. To apply them immediately, call
+`:ssl.clear_pem_cache()` on the server. Existing connections aren't affected.
+
+## IPv6
+
+Endpoints use IPv4 by default. Add `:inet6` at the start of `options` to use IPv6:
+
+```elixir
+transport: {:tls, [port: 5000, options: [:inet6, certfile: "server.pem", keyfile: "server.key"]]}
+```
+
+Clients connecting over IPv6 need it too.
 
 ## Turning off verification
 
