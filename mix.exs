@@ -55,6 +55,7 @@ defmodule NodeWire.MixProject do
       source_ref: "v#{@version}",
       extras: [
         "README.md",
+        "guides/getting-started.md",
         "guides/protocols.md",
         "guides/handlers-and-phases.md",
         "guides/sending-messages.md",

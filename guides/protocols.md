@@ -1,7 +1,7 @@
 # Protocols and validation
 
-A protocol lists the messages two endpoints can exchange. Compile the same
-module into both applications:
+A protocol lists the messages the server and its agents can exchange. Compile the
+same module into both applications:
 
 ```elixir
 defmodule MyApp.Wire do
@@ -27,9 +27,13 @@ the same `id` and a higher `version`, and list both while you upgrade:
 protocols: [MyApp.WireV1, MyApp.WireV2]
 ```
 
-The endpoints pick the highest version they share with the same codec. An endpoint
-can list up to eight versions. Every message named in your phases must exist in
-all of them.
+The two sides use the highest version they both list, provided its codec matches.
+Each side can list up to eight versions, and every message named in your phases must
+exist in all of them.
+
+To upgrade without downtime, first deploy both versions everywhere, then remove the
+old one once nothing uses it. `conn.protocol_version` tells a handler which version a
+connection is using.
 
 ## Requiring capabilities
 
@@ -78,7 +82,7 @@ Use `validate_outgoing/4` to check or transform messages before they are sent.
 
 ## Wire format
 
-You only need this to implement a peer in another language or debug traffic. Each
+You only need this to write a peer in another language or to debug traffic. Each
 frame has a 4-byte big-endian length, followed by:
 
 | Bytes | Value |

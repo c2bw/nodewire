@@ -3,8 +3,9 @@ defmodule NodeWire do
   Authenticated TLS connections between Elixir agents and servers.
 
   Define messages with `NodeWire.Protocol`, implement `NodeWire.Handler`, and
-  supervise a `NodeWire.Server` or `NodeWire.Client`. The [README](readme.html)
-  has a complete example. This page lists every endpoint option and default.
+  supervise a `NodeWire.Server` or `NodeWire.Client`.
+  [Getting started](getting-started.html) has a complete example. This page lists
+  every endpoint option and default.
 
   ## Endpoint options
 

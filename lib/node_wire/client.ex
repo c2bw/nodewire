@@ -1,5 +1,5 @@
 defmodule NodeWire.Client do
-  @moduledoc "Persistent outbound client; sessions and handler state are fresh on reconnect."
+  @moduledoc "Keeps one connection to a server, reconnecting with fresh handler state when it is lost."
   use GenServer
 
   @doc "Builds a child spec, validating the endpoint options. See `NodeWire`."

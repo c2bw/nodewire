@@ -1,19 +1,21 @@
 defmodule NodeWire.Conn do
   @moduledoc """
-  Immutable snapshot of one connection instance.
+  A snapshot of one connection.
 
-  `:id` changes on every connection attempt. `:identity` is the server-assigned
-  authenticated identity. `:protocol`, `:protocol_version` and `:capabilities`
-  describe negotiation; `:phase` describes application readiness. `:peer` is the
-  remote IP address and port, when known. `:endpoint` is the atom name, `nil` for
-  unnamed endpoints, or `:unnamed` for tuple-based names. `:role` is `:server`
-  or `:client`.
+    * `:id` — unique to this connection attempt.
+    * `:identity` — the identity the server returned from `authenticate/3`.
+    * `:protocol`, `:protocol_version`, `:capabilities` — what both sides agreed on.
+    * `:phase` — the current phase.
+    * `:peer` — the remote IP address and port, when known.
+    * `:role` — `:server` or `:client`.
+    * `:endpoint` — the endpoint's atom name, `nil` if it has none, or `:unnamed` for
+      other kinds of name.
+    * `:owner`, `:admission` — internal; do not use them.
 
-  During authentication/handshake callbacks, negotiated fields may still be
-  `nil`. Snapshots do not update in place and can become stale immediately.
-  Use `NodeWire.Connection.notify/3` for asynchronous work scoped to this instance.
-  `:owner` and `:admission` are internal routing handles; do not inspect or use
-  them directly. Snapshots contain neither sockets nor credentials.
+  A snapshot never updates, so it can be out of date immediately. The identity and
+  negotiated fields may be `nil` in `authenticate/3` and `handshake_data/2`. To
+  reach this exact connection later, use `NodeWire.Connection.notify/3`. Snapshots
+  contain no sockets or credentials.
   """
   @type t :: %__MODULE__{
           id: reference() | nil,

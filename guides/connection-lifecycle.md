@@ -65,8 +65,9 @@ A client handler can use its own reason, such as `:maintenance`, by returning
 
 After a permanent failure, call `NodeWire.Client.reconnect/1` to try again.
 `NodeWire.Client.disconnect/1` stops a client until then.
-`NodeWire.Server.disconnect/3` only closes the current connection, so the client
-usually comes back.
+`NodeWire.Server.disconnect/3` closes the current connection with `:normal`, so the
+client comes back. If you pass a reason of your own, the client sees
+`:protocol_error` and doesn't retry.
 
 ## Identities
 

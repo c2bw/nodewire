@@ -5,14 +5,60 @@
 
 **A direct line between your agents and your server.**
 
-NodeWire gives Elixir agents a persistent, authenticated connection to their
-server. You define the messages, authenticate the peers and decide when each
-connection is ready for work. NodeWire handles TLS, protocol negotiation,
-heartbeats, bounded send queues and reconnects, with `:telemetry` events to show
-you what's happening along the way.
+NodeWire connects Elixir agents running on other machines to a central server. Each
+agent keeps one secure connection open, and either side can send messages over it at
+any time.
 
-Both endpoints use locally compiled `NodeWire.Protocol` modules. Your application
-supplies the authentication, message validation and handlers.
+You write the messages and what to do with them. NodeWire takes care of:
+
+- **Security:** every connection uses TLS, and your server decides who gets in.
+- **Staying connected:** heartbeats notice lost agents, and agents reconnect on
+  their own.
+- **Compatibility:** both sides agree on a protocol version, so you can upgrade them
+  separately.
+- **Overload:** send queues and message sizes have limits.
+- **Visibility:** `:telemetry` events show what each connection is doing.
+
+## What it looks like
+
+List the messages in a protocol that both sides share:
+
+```elixir
+defmodule MyApp.Wire do
+  use NodeWire.Protocol, id: "myapp.agent", version: 1, codec: :json
+
+  message(:job, id: 1)
+  message(:result, id: 2)
+end
+```
+
+Write a handler for each side. This one runs on the agent:
+
+```elixir
+defmodule MyApp.AgentHandler do
+  use NodeWire.Handler
+
+  def init(credentials), do: {:ok, credentials}
+  def handshake_data(_conn, credentials), do: {:ok, credentials, credentials}
+
+  def validate_message(:job, %{"text" => text} = job, _conn, _state) when is_binary(text),
+    do: {:ok, job}
+
+  def validate_message(_, _, _, _), do: {:error, :invalid_message}
+
+  def handle_message({:job, %{"text" => text}}, _conn, state),
+    do: {:noreply, state, [{:send, {:result, %{"text" => String.upcase(text)}}}]}
+end
+```
+
+Then send the agent a job from the server:
+
+```elixir
+NodeWire.Server.send(MyApp.AgentServer, "agent-01", {:job, %{"text" => "hello"}})
+```
+
+**[Getting started](guides/getting-started.md)** has the rest of this example as a
+script you can run.
 
 ## Installation
 
@@ -26,161 +72,26 @@ def deps do
 end
 ```
 
-## Quickstart
+## Good to know
 
-This builds an agent that sends a message to a server and prints the echo.
+- `send` returning `:ok` means the message left your code, not that the other side
+  received it. NodeWire never resends messages.
+- Each agent has one connection, and its messages arrive in order.
+- Both sides must run Elixir, unless you write your own peer for the
+  [wire format](guides/protocols.md#wire-format).
 
-### 1. Create a local certificate
+## Documentation
 
-Connections always use TLS. If you don't have a certificate for `localhost`,
-create a test CA and a server certificate with OpenSSL 3:
-
-```sh
-mkdir -p tmp/nodewire && cd tmp/nodewire
-
-openssl req -x509 -newkey rsa:2048 -nodes -days 30 \
-  -subj "/CN=NodeWire local CA" -keyout ca.key -out ca.pem
-
-openssl req -x509 -newkey rsa:2048 -nodes -days 30 \
-  -subj "/CN=localhost" -CA ca.pem -CAkey ca.key \
-  -addext "basicConstraints=critical,CA:FALSE" \
-  -addext "subjectAltName=DNS:localhost" \
-  -keyout server.key -out server.pem
-
-cd ../..
-```
-
-Use these only for local development, and keep `tmp/` out of version control.
-
-### 2. Define a protocol and handlers
-
-Place these modules under your application's `lib/` directory:
-
-```elixir
-defmodule MyApp.Wire do
-  use NodeWire.Protocol,
-    id: "myapp.agent",
-    version: 1,
-    codec: :erlang_term,
-    capabilities: ["echo.v1"]
-
-  message(:echo, id: 1)
-end
-```
-
-Then add a handler for each side. The server checks a token and echoes messages
-back; the client prints what it receives:
-
-```elixir
-defmodule MyApp.ServerHandler do
-  use NodeWire.Handler
-  def init(expected_token), do: {:ok, expected_token}
-  # Replace this example with your application's constant-time credential check.
-  def authenticate(%{"node" => node, "token" => token}, _conn, token),
-    do: {:ok, node, nil}
-
-  def authenticate(_, _, state), do: {:error, :denied, state}
-  def validate_message(:echo, p, _, _) when is_binary(p), do: {:ok, p}
-  def validate_message(_, _, _, _), do: {:error, :invalid_echo}
-
-  def handle_message({:echo, p}, _, state),
-    do: {:noreply, state, [{:send, {:echo, p}}]}
-end
-
-defmodule MyApp.ClientHandler do
-  use NodeWire.Handler
-  def init(credentials), do: {:ok, credentials}
-  def handshake_data(_, credentials), do: {:ok, credentials, nil}
-  def validate_message(:echo, p, _, _) when is_binary(p), do: {:ok, p}
-  def validate_message(_, _, _, _), do: {:error, :invalid_echo}
-
-  def handle_message({:echo, p}, _, state) do
-    IO.puts(p)
-    {:noreply, state}
-  end
-end
-```
-
-### 3. Start both endpoints
-
-Add both endpoints to `MyApp.Application.start/2`. This example has no setup
-step, so connections start in the `:ready` phase:
-
-```elixir
-phases = [
-  initial: :ready,
-  ready: :ready,
-  states: %{ready: %{incoming: [:echo], outgoing: [:echo], next: []}}
-]
-
-server =
-  {NodeWire.Server,
-   name: MyApp.AgentServer,
-   protocols: [MyApp.Wire],
-   handler: MyApp.ServerHandler,
-   handler_args: "example-token",
-   phases: phases,
-   transport:
-     {:tls,
-      [
-        port: 5000,
-        options: [certfile: ~c"tmp/nodewire/server.pem", keyfile: ~c"tmp/nodewire/server.key"]
-      ]}}
-
-client =
-  {NodeWire.Client,
-   name: MyApp.AgentClient,
-   protocols: [MyApp.Wire],
-   handler: MyApp.ClientHandler,
-   handler_args: %{"node" => "agent-01", "token" => "example-token"},
-   phases: phases,
-   transport:
-     {:tls, [host: "localhost", port: 5000, options: [cacertfile: ~c"tmp/nodewire/ca.pem"]]}}
-
-Supervisor.start_link([server, client], strategy: :one_for_one, name: MyApp.Supervisor)
-```
-
-### 4. Send a message
-
-Run `iex -S mix`. Connecting happens in the background, so check the status first:
-
-```elixir
-NodeWire.Client.status(MyApp.AgentClient)
-# => %{state: :negotiated, ...}
-
-NodeWire.Client.send(MyApp.AgentClient, {:echo, "hello"})
-# => :ok, and the client prints "hello"
-```
-
-Sending too early returns `{:error, :not_connected}` or `{:error, :not_ready}`.
-`:ok` means the message was handed to the local TLS connection, not that the
-server received it; see [Sending messages](guides/sending-messages.md).
-
-## Learn more
-
-| Guide | What it covers |
-| --- | --- |
-| [Protocols and validation](guides/protocols.md) | Versions, codecs, capabilities and checking payloads |
-| [Handlers and phases](guides/handlers-and-phases.md) | Callbacks, actions and setup before a connection is ready |
-| [Sending messages](guides/sending-messages.md) | Delivery guarantees, errors, size limits and slow links |
-| [Connection lifecycle](guides/connection-lifecycle.md) | Reconnects, heartbeats, identities and failure reasons |
-| [TLS](guides/tls.md) | Certificates and verification |
-| [Telemetry](guides/telemetry.md) | Events, measurements and metadata |
-
-Every option and default is listed in the
-[`NodeWire` module docs](https://hexdocs.pm/node_wire/NodeWire.html). Release
-history and the compatibility policy are in the [changelog](CHANGELOG.md).
-
-## Contributing
-
-```sh
-mix deps.get
-mix format --check-formatted
-mix compile --warnings-as-errors
-mix test
-mix docs --warnings-as-errors
-```
+- [Getting started](guides/getting-started.md): a working server and agent
+- [Protocols and validation](guides/protocols.md): messages, versions and codecs
+- [Handlers and phases](guides/handlers-and-phases.md): callbacks and connection setup
+- [Sending messages](guides/sending-messages.md): results, errors and size limits
+- [Connection lifecycle](guides/connection-lifecycle.md): reconnects and heartbeats
+- [TLS](guides/tls.md): certificates and authentication
+- [Telemetry](guides/telemetry.md): events and measurements
+- [All options](https://hexdocs.pm/node_wire/NodeWire.html) and their defaults
+- [Changelog](CHANGELOG.md) and compatibility policy
 
 ## License
 
-NodeWire is released under the MIT License. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).

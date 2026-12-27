@@ -78,8 +78,8 @@ them before upgrading:
 ### Added
 
 - `:send_timeout_ms` sets how long a socket write may block before the connection
-  closes. The default remains 5,000 ms. The README explains how to choose it and
-  the heartbeat timeout for large messages on slow links.
+  closes. The default remains 5,000 ms. The "Sending messages" guide explains how to
+  choose it and the heartbeat timeout for large messages on slow links.
 
 ### Changed
 

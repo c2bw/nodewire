@@ -1,5 +1,5 @@
 defmodule NodeWire.Server do
-  @moduledoc "Supervised TLS server with monitored, identity-addressed connections."
+  @moduledoc "Accepts agent connections and sends messages to agents by identity."
   use Supervisor
 
   @doc "Builds a supervisor child spec, validating the endpoint options. See `NodeWire`."
@@ -87,11 +87,16 @@ defmodule NodeWire.Server do
   end
 
   @doc """
-  Requests CLOSE and disconnects an identity (default reason `:normal`).
+  Closes an agent's current connection (default reason `:normal`).
 
-  Reasons outside the wire allowlist become `:protocol_error`. The local close
-  call waits up to 5,000 ms; a timeout has an unknown outcome. Remote receipt
-  of CLOSE is not acknowledged. Returns `:not_connected` when absent.
+  The client sees the reason if it is `:normal`, `:server_shutdown`,
+  `:client_shutdown`, `:readiness_timeout`, `:heartbeat_timeout` or
+  `:protocol_error`; anything else becomes `:protocol_error`. Waits up to 5,000 ms,
+  after which the outcome is unknown. Returns `{:error, :not_connected}` if there is
+  no such connection.
+
+  By default the client reconnects, except after `:client_shutdown` or
+  `:protocol_error`, which stop it until `NodeWire.Client.reconnect/1` is called.
   """
   @spec disconnect(Supervisor.supervisor(), String.t(), atom()) ::
           :ok | {:error, :not_connected | {:outcome_unknown, :timeout}}

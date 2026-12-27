@@ -1,6 +1,6 @@
 # Sending messages
 
-Outside a handler, clients send to their server, and servers send to an identity:
+A client sends to its server. A server sends to an agent by its identity:
 
 ```elixir
 NodeWire.Client.send(MyApp.AgentClient, {:result, result})
@@ -82,4 +82,4 @@ heartbeat: [receive_timeout_ms: 60_000]
 ```
 
 If several large messages can queue up, count them all. Longer timeouts also mean
-it takes longer to notice a dead connection.
+it takes longer to [notice a dead connection](connection-lifecycle.md#heartbeats).

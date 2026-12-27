@@ -47,7 +47,7 @@ def handle_message({:config, config}, _conn, state) do
 end
 ```
 
-- Each side changes its own phase. NodeWire doesn't synchronise them.
+- Each side changes its own phase. NodeWire doesn't keep them in step.
 - A message that isn't allowed in the current phase closes the connection when it
   arrives, before it is decoded.
 - The connection closes if it isn't ready within `readiness_timeout_ms` (35

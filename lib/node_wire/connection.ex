@@ -1,18 +1,18 @@
 defmodule NodeWire.Connection do
-  @moduledoc "Instance-scoped notifications and bounded transport calls."
+  @moduledoc "Sends notifications from other processes to one specific connection."
 
   @doc """
   Queues a message for `c:NodeWire.Handler.handle_info/3` on this exact connection.
 
-  Use a snapshot from a callback or registry lookup for asynchronous work.
-  `:ok` acknowledges queuing, not callback completion. Old instances return
-  `{:error, :stale_connection}`; overload returns `{:error, :busy}` before dispatch.
-  Notifications and public sends share the same admission budget.
+  Use a `NodeWire.Conn` from a callback or `NodeWire.Server.connection/2`. `:ok`
+  means the message was queued, not that the callback has run. If the connection has
+  ended, returns `{:error, :stale_connection}`. If too much is queued, returns
+  `{:error, :busy}`; notifications and sends share the same limits.
 
-  Accepts `:timeout_ms` (default 5,000, or `:infinity`) for the dispatch wait.
-  `{:error, {:outcome_unknown, :timeout}}` does not cancel queued work; do not
-  automatically replay it. Reserved transport/timer tuples are ignored.
-  Never call synchronously from the same connection's handler.
+  Accepts `:timeout_ms` (default 5,000, or `:infinity`). After
+  `{:error, {:outcome_unknown, :timeout}}` the message may still be handled, so only
+  retry if a duplicate is harmless. Messages that look like NodeWire's own socket or
+  timer messages are ignored. Never call this from the same connection's handler.
   """
   @spec notify(NodeWire.Conn.t(), term(), NodeWire.call_options()) ::
           :ok | {:error, :busy | :stale_connection | {:outcome_unknown, term()}}

@@ -1,6 +1,9 @@
 defmodule NodeWire.Protocol do
   @moduledoc """
-  Compile-time declarations of immutable, versioned message protocols.
+  Declares the messages two endpoints can exchange, and their version and codec.
+
+  See [Protocols and validation](protocols.html) for choosing a codec and changing a
+  released protocol.
 
       defmodule MyApp.Wire do
         use NodeWire.Protocol,
@@ -21,11 +24,12 @@ defmodule NodeWire.Protocol do
   must belong to one family and have distinct versions; at most eight versions
   may be configured on an endpoint.
 
-  Generated modules expose `protocol_id/0`, `version/0`, `codec/0`, `codec_name/0`,
-  `capabilities/0`, `message_types/0`, `encode/1` and `decode/1`. Encode/decode
-  operate on inner NodeWire frames, excluding the TLS packet length prefix.
-  They return `{:error, :invalid_payload}` for invalid payloads/frames and do not
-  enforce session phases, endpoint packet limits or handler domain validation.
+  ## Generated functions
+
+  Each protocol module has `protocol_id/0`, `version/0`, `codec/0`, `codec_name/0`,
+  `capabilities/0`, `message_types/0`, `encode/1` and `decode/1`. The last two work
+  on one frame without its length prefix, and return `{:error, :invalid_payload}`
+  for invalid input. They do not check phases, size limits or handler validation.
   """
   @type codec :: :json | :erlang_term
   @doc false

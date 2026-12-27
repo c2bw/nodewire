@@ -1,36 +1,37 @@
 defmodule NodeWire.Handler do
   @moduledoc """
-  Application callbacks for a connection owner process.
+  Your application's callbacks for one connection.
 
-  `use NodeWire.Handler` installs the behaviour and overridable defaults.
-  Implement `init/1` and `handle_message/3`, plus server `authenticate/3` or
-  client `handshake_data/2`. Override `validate_message/4` for every inbound
-  message: the default rejects all messages. Outgoing validation passes through
-  by default. Other installed lifecycle hooks do nothing.
+  See [Handlers and phases](handlers-and-phases.html) for examples.
+  `use NodeWire.Handler` adds the behaviour and default callbacks. Implement
+  `init/1` and `handle_message/3`, plus `authenticate/3` on servers or
+  `handshake_data/2` on clients. Override `validate_message/4` to accept incoming
+  messages: the default rejects them all. Outgoing messages are accepted by
+  default, and the other callbacks do nothing.
 
-  Callbacks execute sequentially in the connection process. Keep them short;
-  slow callbacks delay socket processing and timers. Server authentication is
-  bounded by the handshake deadline. Delegate long work and return results with
-  `NodeWire.Connection.notify/3` from a different process. Never synchronously
-  send or notify your own connection from a callback.
+  Callbacks run one at a time in the connection's process, so slow ones delay
+  messages and heartbeats. Server authentication must finish within the handshake
+  timeout. Do long work in another process and report back with
+  `NodeWire.Connection.notify/3`. Never send to or notify your own connection from
+  a callback: the process would wait for itself.
 
-  ## Results and ordered actions
+  ## Results and actions
 
-  Ordinary callbacks return `{:noreply, state}`, `{:noreply, state, actions}` or
-  `{:stop, reason, state}`. Actions execute in order:
+  Callbacks that accept actions return `{:noreply, state}`, `{:noreply, state, actions}` or
+  `{:stop, reason, state}`. Actions run in order:
 
       {:noreply, state, [{:send, {:ready, %{}}}, {:phase, :ready}]}
 
   `{:send, message, tag: tag}` invokes `handle_sent/3` after the local write.
-  `{:phase, phase}` must follow the configured transition graph. `{:close, reason}`
-  must be the final action. Shapes and phase paths are checked before execution,
-  but writes already performed cannot be rolled back if a later action fails.
+  `{:phase, phase}` must be listed in the current phase's `next`. `{:close, reason}`
+  must be the last action. The list is checked before any action runs, but messages
+  already written cannot be taken back if a later action fails.
   `handle_sent/3` and `handle_phase_change/4` cannot return actions.
 
-  Exceptions and invalid returns close the connection. Arbitrary rejection data
-  is sanitized. Ordinary `{:stop, reason, state}` reasons become
-  `:application_rejected` unless the reason is an atom configured in
-  `:reconnect_policy`; trust/authentication failures remain permanent.
+  Exceptions and invalid returns close the connection. Details of a rejection are
+  not reported. A `{:stop, reason, state}` reason becomes `:application_rejected`
+  unless it is an atom listed in `:reconnect_policy`. TLS verification and
+  authentication failures are never retried.
   """
 
   @type state :: term()

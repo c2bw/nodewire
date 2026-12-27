@@ -1,17 +1,15 @@
 defmodule NodeWire.Error do
   @moduledoc """
-  Sanitized failure metadata returned by validation/codec paths and lifecycle observation.
+  Describes a rejected message or a failed callback, without sensitive details.
 
-  `:stage` locates the failure (for example `:decode`, `:validation`, `:callback`,
-  `:encode` or `:outgoing_validation`). `:code` is a safe reason atom, or the
-  callback name for callback exceptions. `:connection_id` identifies the failed
-  instance. Exception text and arbitrary callback data are omitted from formatted
-  messages and inspection.
+    * `:stage` — where it failed, such as `:decode`, `:validation`, `:callback`,
+      `:encode` or `:outgoing_validation`.
+    * `:code` — the reason, or the callback's name if it raised.
+    * `:connection_id` — the connection's `id`.
+    * `:retryable?` — reserved; it does not affect whether a client reconnects.
 
-  `:retryable?` defaults to false and is reserved metadata; it does not determine
-  client reconnection. The client's reason classification and configured
-  reconnect policy govern automatic attempts. Not every API error is this
-  struct: callers must also handle reason atoms and unknown-outcome tuples.
+  Exception messages, payloads and callback data are left out. Not every error is
+  this struct: functions also return reason atoms and `{:outcome_unknown, reason}`.
   """
   defexception [:stage, :code, :connection_id, retryable?: false]
 
