@@ -18,7 +18,8 @@ defmodule NodeWire.Config do
     :handshake_timeout,
     :tls_timeout,
     :readiness_timeout,
-    :send_timeout
+    :send_timeout,
+    :tcp_user_timeout
   ]
 
   def build(opts, role) do
@@ -122,16 +123,24 @@ defmodule NodeWire.Config do
              Keyword.get(reconnect, :interval_ms, 20_000) > 0,
            do: raise(ArgumentError, "invalid reconnect configuration")
 
+    send_timeout = Keyword.get(opts, :send_timeout_ms, 5000)
+
     deadlines = [
       Keyword.get(handshake, :timeout_ms, 10_000),
       Keyword.get(opts, :tls_handshake_timeout_ms, 5000),
       Keyword.get(opts, :readiness_timeout_ms, 35_000),
-      Keyword.get(opts, :send_timeout_ms, 5000)
+      send_timeout
     ]
 
     unless Enum.all?(deadlines, &(is_integer(&1) and &1 > 0)) and
              Enum.all?(Keyword.values(hb), &(is_nil(&1) or (is_integer(&1) and &1 > 0))),
            do: raise(ArgumentError, "invalid timer configuration")
+
+    # Linux also counts a peer that stops reading, which send_timeout_ms may allow.
+    tcp_user_timeout = Keyword.get(opts, :tcp_user_timeout_ms, max(30_000, send_timeout))
+
+    unless is_nil(tcp_user_timeout) or (is_integer(tcp_user_timeout) and tcp_user_timeout > 0),
+      do: raise(ArgumentError, "invalid timer configuration")
 
     %__MODULE__{
       opts: opts,
@@ -150,7 +159,8 @@ defmodule NodeWire.Config do
       handshake_timeout: Keyword.get(handshake, :timeout_ms, 10_000),
       tls_timeout: Keyword.get(opts, :tls_handshake_timeout_ms, 5000),
       readiness_timeout: Keyword.get(opts, :readiness_timeout_ms, 35_000),
-      send_timeout: Keyword.get(opts, :send_timeout_ms, 5000)
+      send_timeout: send_timeout,
+      tcp_user_timeout: tcp_user_timeout
     }
   end
 
@@ -191,5 +201,13 @@ defmodule NodeWire.Config do
       send_timeout: c.send_timeout,
       send_timeout_close: true
     )
+  end
+
+  # TCP_USER_TIMEOUT. The option numbers are Linux's, so other systems are skipped.
+  # Raw options are not keyword pairs: append them after any Keyword operations.
+  def tcp_user_timeout_option(%{tcp_user_timeout: ms}) do
+    if ms && :os.type() == {:unix, :linux},
+      do: [{:raw, 6, 18, <<ms::native-32>>}],
+      else: []
   end
 end

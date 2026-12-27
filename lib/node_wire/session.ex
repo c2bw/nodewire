@@ -45,6 +45,7 @@ defmodule NodeWire.Session do
         |> Keyword.put(:customize_hostname_check,
           match_fun: :public_key.pkix_verify_hostname_match_fun(:https)
         )
+        |> Kernel.++(NodeWire.Config.tcp_user_timeout_option(s.c))
 
       case :ssl.connect(host, Keyword.fetch!(s.c.transport, :port), options, s.c.tls_timeout) do
         {:ok, socket} ->

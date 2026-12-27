@@ -40,6 +40,10 @@ defmodule NodeWire do
     * `:send_timeout_ms` — 5,000; how long one socket write, including a
       heartbeat, may block before the connection closes. Raise it to send large
       messages over slow links; see [Sending messages](sending-messages.html).
+    * `:tcp_user_timeout_ms` — client, Linux only; how long sent data may go
+      unacknowledged before the connection closes. Defaults to 30,000, or
+      `:send_timeout_ms` if larger. `nil` leaves it to the operating system. See
+      [Connection lifecycle](connection-lifecycle.html#detecting-a-lost-server).
     * `:limits` — positive integer overrides listed below.
     * `:reconnect` — client `enabled: true, interval_ms: 20_000`.
     * `:reconnect_policy` — client map of at most 32 reason atoms to `:transient`
@@ -114,6 +118,7 @@ defmodule NodeWire do
           | {:tls_handshake_timeout_ms, pos_integer()}
           | {:readiness_timeout_ms, pos_integer()}
           | {:send_timeout_ms, pos_integer()}
+          | {:tcp_user_timeout_ms, pos_integer() | nil}
           | {:heartbeat, [{:send_interval_ms | :receive_timeout_ms, pos_integer() | nil}]}
           | {:limits, limits()}
           | {:reconnect, [{:enabled, boolean()} | {:interval_ms, pos_integer()}]}

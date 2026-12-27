@@ -87,9 +87,24 @@ it off:
 heartbeat: [send_interval_ms: 10_000, receive_timeout_ms: nil]
 ```
 
-By default, clients don't expect heartbeats from the server, so a client may take a
-long time to notice a server that vanished silently. To detect it sooner, set
-`send_interval_ms` on the server and `receive_timeout_ms` on the client.
+## Detecting a lost server
+
+A server can vanish without closing the connection, for example after a power
+failure. On Linux, clients drop the connection once data they sent has gone
+unacknowledged for 30 seconds. An idle client only sends heartbeats, so noticing can
+take about 40 seconds with the default interval. Change the limit on the client:
+
+```elixir
+tcp_user_timeout_ms: 10_000
+```
+
+If `send_timeout_ms` is above 30 seconds, the default rises to match it. `nil` turns
+the check off, and the operating system may then take 15 minutes or more. That is
+also what happens on systems other than Linux, where this setting has no effect.
+
+This doesn't catch a server program that hangs while its machine keeps running. To
+catch that too, on any system, set the `heartbeat` option's `send_interval_ms` on the
+server and `receive_timeout_ms` on the client.
 
 ## Failure details
 

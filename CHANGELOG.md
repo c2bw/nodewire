@@ -19,8 +19,16 @@ public API and behavior; internal refactors are included when they affect users.
 
 ## Unreleased
 
+### Added
+
+- `tcp_user_timeout_ms` for clients on Linux: how long sent data may go
+  unacknowledged before the connection closes.
+
 ### Changed
 
+- On Linux, clients now drop a connection to a server that vanished silently after
+  about 40 seconds by default, instead of 15 minutes or more. Set
+  `tcp_user_timeout_ms: nil` for the old behavior.
 - JSON messages with long arrays decode several times faster.
 
 ## 0.1.1
