@@ -110,7 +110,10 @@ defmodule NodeWire.Transport.QUIC.Outbound do
 
   # The open lane for a message, or nil if it needs a new one.
   defp place(s, :none) do
-    open = for {number, %{key: :none, finished: false} = lane} <- s.lanes, do: {number, lane}
+    open =
+      for {number, %{key: :none, finished: false, retiring: false} = lane} <- s.lanes,
+          do: {number, lane}
+
     idle = Enum.find(open, fn {_, lane} -> lane.writing == nil end)
 
     cond do
@@ -123,7 +126,7 @@ defmodule NodeWire.Transport.QUIC.Outbound do
 
   defp place(s, key) do
     Enum.find_value(s.lanes, fn {number, lane} ->
-      if lane.key === key and not lane.finished, do: number
+      if lane.key === key and not (lane.finished or lane.retiring), do: number
     end)
   end
 
@@ -140,7 +143,7 @@ defmodule NodeWire.Transport.QUIC.Outbound do
 
   defp room(s), do: s.max_lanes - (map_size(s.lanes) - 1)
 
-  defp advance(s), do: s |> open_waiting() |> finish_idle() |> drain()
+  defp advance(s), do: s |> open_waiting() |> finish_idle() |> retire_busy() |> drain()
 
   defp open_waiting(s) do
     with true <- room(s) > 0 and not fenced?(s),
@@ -166,24 +169,53 @@ defmodule NodeWire.Transport.QUIC.Outbound do
   defp finishing?(s, {key, _}), do: Enum.any?(s.lanes, fn {_, lane} -> lane.key === key end)
 
   defp finish_idle(s) do
-    numbered = Map.delete(s.lanes, :default)
-    idle = for {number, %{writing: nil, finished: false}} <- numbered, do: number
-    finishing = Enum.count(numbered, fn {_, lane} -> lane.finished end)
-    needed = max(length(s.waiting) - room(s) - finishing, 0)
-    count = if s.drain, do: length(idle), else: needed
+    empty =
+      for {n, %{writing: nil, finished: false} = lane} when n != :default <- s.lanes,
+          do: {n, lane}
 
-    idle |> Enum.sort() |> Enum.take(count) |> Enum.reduce(s, &finish(&2, &1))
+    {retiring, idle} = Enum.split_with(empty, fn {_, lane} -> lane.retiring end)
+    s = Enum.reduce(retiring, s, fn {number, _}, s -> finish(s, number) end)
+    count = if s.drain, do: length(idle), else: uncovered(s, & &1.finished)
+
+    idle |> oldest(count) |> Enum.reduce(s, &finish(&2, &1))
   end
+
+  # A lane that always has something queued would otherwise keep its place forever.
+  defp retire_busy(%{drain: nil} = s) do
+    count = uncovered(s, &(&1.finished or &1.retiring))
+
+    open =
+      for {n, %{finished: false, retiring: false} = lane} when n != :default <- s.lanes,
+          do: {n, lane}
+
+    open
+    |> oldest(count)
+    |> Enum.reduce(s, &put_lane(&2, &1, %{&2.lanes[&1] | retiring: true}))
+  end
+
+  defp retire_busy(s), do: s
+
+  # Waiting keys that neither free places nor the lanes giving theirs up can serve.
+  defp uncovered(s, leaving?) do
+    leaving = Enum.count(s.lanes, fn {_, lane} -> leaving?.(lane) end)
+    max(length(s.waiting) - room(s) - leaving, 0)
+  end
+
+  defp oldest(lanes, count),
+    do: lanes |> Enum.map(&elem(&1, 0)) |> Enum.sort() |> Enum.take(count)
 
   defp drain(%{drain: nil} = s), do: s
 
-  # The receiver may not be ready, and then reads lanes only once it reaches a SYNC. Without
-  # this one, the DONE that the waiting messages need would never come.
-  defp drain(%{waiting: [_ | _]} = s), do: sync(s)
+  # Can't wait until the lanes finish. A receiver that isn't ready reads them only once it
+  # reaches a SYNC, and until then large writes don't complete and no DONE arrives.
+  defp drain(%{opened: opened, synced: synced} = s) when opened != synced,
+    do: s |> sync() |> drain()
+
+  defp drain(%{waiting: [_ | _]} = s), do: s
 
   defp drain(s) do
     if Enum.all?(s.lanes, fn {target, lane} -> target == :default or lane.finished end),
-      do: drained(%{sync(s) | drain: nil}, s.drain),
+      do: drained(%{s | drain: nil}, s.drain),
       else: s
   end
 
@@ -200,8 +232,6 @@ defmodule NodeWire.Transport.QUIC.Outbound do
   end
 
   defp replay(s), do: s
-
-  defp sync(%{opened: opened, synced: opened} = s), do: s
 
   defp sync(s) do
     %{s | synced: s.opened, synced_frames: s.frames}
@@ -221,6 +251,8 @@ defmodule NodeWire.Transport.QUIC.Outbound do
       # Size of the message being written
       writing: nil,
       idle: nil,
+      # Writes what it has, then finishes.
+      retiring: false,
       finished: false
     }
   end

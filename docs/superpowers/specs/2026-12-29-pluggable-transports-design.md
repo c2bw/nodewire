@@ -221,7 +221,11 @@ without breaking order:
 - Until DONE arrives, the sender still counts the lane, and queues new messages for the
   same key. The key can then open a new lane. This stops a new stream from overtaking
   the old one, and limits what the sender must remember.
-- If every lane is busy, messages for a new key wait their turn.
+- If every lane is busy, messages for a new key wait their turn, and the lane open longest
+  is retired: it writes what it already has, then finishes. New messages for its own key
+  wait behind the others. Without this, a lane that always has something queued would
+  keep its place forever. Only as many lanes are retired as there are waiting keys that
+  no other lane is about to make room for.
 - `:none` messages use up to 4 reusable lanes (fewer if `:max_lanes` is lower), choosing the one with the least queued.
 
 ### Ordering points on the wire **[call]**
@@ -229,11 +233,20 @@ without breaking order:
 - **Entering ready:** each lane begins with the number of default-lane messages sent
   before the sender became ready. The receiver doesn't read the lane until it has
   handled that many.
-- **Leaving ready, or closing:** the sender finishes all its lanes, then writes SYNC with
-  the number of lanes opened so far on the default lane. The receiver reads no further
-  on the default lane until all of those have ended. Heartbeats are unaffected. Reaching
-  SYNC lets the receiver read lanes even if it isn't ready yet. Otherwise the message
-  that would make it ready could be stuck behind the SYNC.
+- **Leaving ready, or closing:** the sender writes SYNC with the number of lanes opened so
+  far on the default lane, and finishes each lane once its messages are written. The
+  receiver reads no further on the default lane until all of those have ended. Heartbeats
+  are unaffected. Reaching SYNC lets the receiver read lanes even if it isn't ready yet.
+  Otherwise the message that would make it ready could be stuck behind the SYNC.
+- **SYNC comes first:** it doesn't wait for the lanes to finish. A large write completes
+  only once the receiver reads it, which a receiver that isn't ready does only after SYNC.
+  Messages still waiting for a lane get one as others are done, and each time that opens
+  more lanes the sender writes another SYNC with the new number. Later work is held until
+  no message waits and every lane is finished.
+- **Entering ready again:** the number a lane begins with doesn't count SYNCs. If no
+  default-lane message was sent since the last SYNC, the receiver could read a new lane
+  before reaching that SYNC. In that case the sender opens no lane until DONE has arrived
+  for all the earlier ones.
 
 ### Flow control
 
