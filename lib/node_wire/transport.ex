@@ -10,9 +10,6 @@ defmodule NodeWire.Transport do
           | {:closed, atom()}
 
   @callback multi_lane?() :: boolean()
-  # Whether sent messages are lost if their session dies before the peer has them. If so,
-  # sessions are finished before they, their client or their server are stopped.
-  @callback needs_finish?() :: boolean()
   # The result is kept as config.transport_opts.
   @callback validate!(opts :: keyword(), NodeWire.Config.t()) :: term()
 

@@ -56,7 +56,7 @@ These have no measurements. Failures are described in `reason`.
 | Event | When |
 | --- | --- |
 | `:tls_connected` | TLS is established, on QUIC too |
-| `:connection_refused` | A server turned a connection away before the handshake |
+| `:connection_refused` | A server turned a connection away before or during the handshake |
 | `:handshake_started`, `:handshake_accepted`, `:handshake_rejected` | During authentication and negotiation |
 | `:connected`, `:phase_changed`, `:ready` | The connection makes progress |
 | `:readiness_timeout`, `:heartbeat_timeout` | A deadline passes |
@@ -65,8 +65,9 @@ These have no measurements. Failures are described in `reason`.
 | `:connection_closed` | The connection ends |
 | `:reconnect_scheduled` | A client will retry |
 
-`:connection_refused` has the reason `:tls_handshake_failed`, `:max_handshakes` or
-`:max_connections`. The last two mean a [limit](https://hexdocs.pm/node_wire/NodeWire.html#module-limits)
+`:connection_refused` has the reason `:tls_handshake_failed`, `:max_handshakes`,
+`:max_connections` or `:handshake_timeout`. The last means that `authenticate/3` or
+`handle_negotiated/2` took too long. The two before it mean a [limit](https://hexdocs.pm/node_wire/NodeWire.html#module-limits)
 was reached. Port scans and load balancer health checks also cause
 `:tls_handshake_failed`. On QUIC, clients that stall while connecting, or that are
 refused early because of `max_handshakes`, don't emit it.

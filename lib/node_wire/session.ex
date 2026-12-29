@@ -112,7 +112,7 @@ defmodule NodeWire.Session do
     end)
   end
 
-  def handle_call({:bootstrap, link}, {worker, _}, s) do
+  def handle_call({:bootstrap, link}, {worker, _} = from, s) do
     Process.link(worker)
     s = %{s | link: link}
     NodeWire.Events.emit(:tls_connected, s.conn)
@@ -123,7 +123,9 @@ defmodule NodeWire.Session do
           {:reply, :ok, s, {:continue, :events}}
 
         {:error, r, s} ->
-          {:stop, :normal, {:error, r}, cleanup(r, rejection(s, r))}
+          # The worker needn't wait for the close.
+          GenServer.reply(from, {:error, r})
+          stop(r, rejection(s, r))
       end
     end)
   end
@@ -396,8 +398,12 @@ defmodule NodeWire.Session do
   defp server_handshake(s) do
     NodeWire.Events.emit(:handshake_started, s.conn)
 
-    case recv_control(s) do
+    # The worker kills the session after handshake_timeout, so give the reason just before.
+    timeout = s.c.handshake_timeout - min(div(s.c.handshake_timeout, 10), 100)
+
+    case recv_control(s, timeout) do
       {:ok, frame, s} -> hello(s, frame)
+      {:error, :timeout, s} -> {:error, :handshake_timeout, s}
       {:error, _, s} -> {:error, :invalid_handshake, s}
     end
   end
@@ -456,7 +462,7 @@ defmodule NodeWire.Session do
            frame = Control.encode(:hello, hello),
            true <- byte_size(frame) <= s.c.limits[:max_handshake_packet_bytes],
            {:ok, s} <- send_control(s, frame),
-           {:ok, frame, s} <- recv_control(s) do
+           {:ok, frame, s} <- recv_control(s, s.c.handshake_timeout) do
         case Control.decode(frame, s.c.limits[:max_handshake_packet_bytes]) do
           {:ok, :accept, accept} ->
             case Negotiation.accept(s.c.protocols, accept, s.c.required) do
@@ -505,8 +511,8 @@ defmodule NodeWire.Session do
     end
   end
 
-  defp recv_control(s) do
-    case s.c.transport_module.recv_control(s.link, s.c.handshake_timeout) do
+  defp recv_control(s, timeout) do
+    case s.c.transport_module.recv_control(s.link, timeout) do
       {:ok, frame, link} -> {:ok, frame, %{s | link: link}}
       {:error, reason, link} -> {:error, reason, %{s | link: link}}
     end
@@ -973,6 +979,7 @@ defmodule NodeWire.Session do
        when r in [
               :authentication_failed,
               :duplicate_identity,
+              :handshake_timeout,
               :incompatible_protocol,
               :missing_capabilities
             ],

@@ -15,8 +15,8 @@ Inside a handler, return a [`:send` action](handlers-and-phases.md#actions).
 peer received or processed it. If you need to know, have the peer reply with a message
 of its own.
 
-On QUIC, messages sent just before a connection ends get about a second to arrive. An
-error, a crash or a killed process can still lose them.
+Messages sent just before a connection ends get about a second to arrive. An error, a
+crash or a killed process can still lose them.
 [More on this](transports.md#other-differences).
 
 NodeWire never resends messages, including after a reconnect.

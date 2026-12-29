@@ -98,9 +98,6 @@ if Code.ensure_loaded?(Quicx) do
     def multi_lane?, do: true
 
     @impl true
-    def needs_finish?, do: true
-
-    @impl true
     defdelegate validate!(opts, c), to: Options
 
     @impl true

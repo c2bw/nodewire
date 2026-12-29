@@ -4,13 +4,12 @@ defmodule NodeWire.Server.Listener do
   require Logger
 
   @accept_retry_ms 100
-  @busy_timeout_ms 1_000
 
   def start_link(arg), do: GenServer.start_link(__MODULE__, arg)
 
   def init({server, c}) do
     # So that terminate/2 runs when the server stops.
-    if c.transport_module.needs_finish?(), do: Process.flag(:trap_exit, true)
+    Process.flag(:trap_exit, true)
 
     case c.transport_module.listen(c) do
       {:ok, listener} ->
@@ -60,8 +59,8 @@ defmodule NodeWire.Server.Listener do
 
   def handle_info(_, s), do: {:noreply, s}
 
-  # Only runs when trapping exits. The sessions need the listener's socket to deliver what
-  # was sent, and the listener is the first child to stop.
+  # The listener is the first child to stop. On QUIC, the sessions need its socket to deliver
+  # what was sent.
   def terminate(_, s) do
     if s.acceptor do
       Process.unlink(s.acceptor)
@@ -162,7 +161,10 @@ defmodule NodeWire.Server.Listener do
             try do
               GenServer.call(pid, {:bootstrap, link}, s.c.handshake_timeout)
             catch
-              :exit, _ -> Process.exit(pid, :kill)
+              :exit, reason ->
+                # The session is stuck, so it can't report this itself.
+                if match?({:timeout, _}, reason), do: refused(s, :handshake_timeout)
+                Process.exit(pid, :kill)
             end
 
           _ ->
@@ -172,9 +174,6 @@ defmodule NodeWire.Server.Listener do
 
       {:error, :max_children} ->
         refused(s, :max_connections)
-        # Closing a TCP socket with the HELLO unread resets it, and the client then loses the
-        # answer.
-        {_, _, link} = transport.recv_control(link, @busy_timeout_ms)
         reject = NodeWire.Control.encode(:reject, %{"code" => "server_busy"})
         transport.close(link, reject, 1_000)
 

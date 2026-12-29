@@ -16,7 +16,7 @@ defmodule NodeWire.Client do
   configuration raises; observe `status/1` for subsequent connection failures.
   Handler state is initialized afresh on every connection attempt.
 
-  Stopping the client on QUIC gives messages already sent about a second to arrive.
+  Stopping the client gives messages already sent about a second to arrive.
   They may be lost if it is killed instead.
   """
   @spec start_link(NodeWire.options()) :: GenServer.on_start()
@@ -64,7 +64,7 @@ defmodule NodeWire.Client do
   Ends the current session and disables retries until `reconnect/1` is called.
 
   This does not perform a graceful CLOSE exchange or run
-  `c:NodeWire.Handler.handle_disconnect/3`. On QUIC, messages already sent get about a
+  `c:NodeWire.Handler.handle_disconnect/3`. Messages already sent get about a
   second to arrive, and this returns after that. If the session's own handler calls this,
   they get no time. Exits if the client is unavailable.
   """
@@ -85,7 +85,7 @@ defmodule NodeWire.Client do
   @doc false
   def init(c) do
     # So that terminate/2 runs when a supervisor stops the client.
-    if c.transport_module.needs_finish?(), do: Process.flag(:trap_exit, true)
+    Process.flag(:trap_exit, true)
 
     {:ok,
      %{
@@ -185,8 +185,8 @@ defmodule NodeWire.Client do
   defp end_session(%{pid: nil}, _, _), do: :ok
 
   # A session whose handler is calling can't finish until it has the answer.
-  defp end_session(%{pid: pid, conn: conn} = s, caller, how) do
-    if conn && caller != pid && s.c.transport_module.needs_finish?(),
+  defp end_session(%{pid: pid, conn: conn}, caller, how) do
+    if conn && caller != pid,
       do: NodeWire.Session.finish_all([pid], how),
       else: Process.exit(pid, :kill)
   end

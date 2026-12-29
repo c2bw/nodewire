@@ -97,4 +97,39 @@ defmodule NodeWire.OptionsTest do
         reason
     end
   end
+
+  test "TLS needs a usable address" do
+    build = fn role, address -> Config.build(options(role, address), role) end
+
+    for host <- [[], [host: nil], [host: {127, 0, 0, 1}]] do
+      assert_raise ArgumentError, ~r/^TLS clients need a :host/, fn ->
+        build.(:client, host ++ [port: 1])
+      end
+    end
+
+    for port <- [[], [port: "5000"], [port: 65_536], [port: 0]] do
+      assert_raise ArgumentError, "TLS clients need a :port from 1 to 65535", fn ->
+        build.(:client, [host: "localhost"] ++ port)
+      end
+    end
+
+    for port <- [[], [port: -1]] do
+      assert_raise ArgumentError, "TLS servers need a :port from 0 to 65535", fn ->
+        build.(:server, port)
+      end
+    end
+
+    for host <- ["localhost", ~c"localhost", :localhost],
+        do: assert(build.(:client, host: host, port: 1))
+
+    assert build.(:server, port: 0)
+  end
+
+  defp options(role, address) do
+    transport = {:tls, address ++ [options: []]}
+
+    if role == :client,
+      do: TestTLS.client_opts(self(), 1, transport: transport),
+      else: TestTLS.server_opts(self(), transport: transport)
+  end
 end

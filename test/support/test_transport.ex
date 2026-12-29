@@ -108,9 +108,6 @@ defmodule NodeWire.TestTransport do
   end
 
   @impl true
-  def needs_finish?, do: false
-
-  @impl true
   def reload_certs(_, _), do: :ok
 
   @impl true

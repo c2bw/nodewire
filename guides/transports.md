@@ -243,14 +243,11 @@ send to it.
   certificate error.
 - Clients that stall while connecting, or that `quicx` turns away because of
   `max_handshakes`, emit no `:connection_refused` [event](telemetry.md).
-- The side that closes waits up to a second for the other, which first handles the
-  messages it has received. If both close at the same moment, each may wait the full
-  second.
-- When a connection ends, messages sent just before may be lost, even if `send` returned
-  `:ok`. On TLS the operating system still delivers them. On QUIC they get about a second,
-  and stopping or disconnecting takes that long if the other side is slow or gone. They
-  get no time after an error, or if the client, the server or the connection's process is
-  killed or crashes.
+- If both sides close a QUIC connection at the same moment, each may wait the full second
+  that it gives the other to receive its last messages.
+- After an error, or if a client, server or connection process is killed or crashes, QUIC
+  drops messages that are still on their way. On TLS the operating system may still
+  deliver them.
 - If `quicx` loses a server's socket, the server's processes are restarted, which closes
   its connections. With `port: 0` it then has a new port, so call
   `NodeWire.Server.port/1` again.

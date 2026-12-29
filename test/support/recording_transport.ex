@@ -4,7 +4,6 @@ defmodule NodeWire.RecordingTransport do
 
   # TLS, reporting to the test process what the session and listener ask for.
   defdelegate multi_lane?, to: TLS
-  defdelegate needs_finish?, to: TLS
   defdelegate validate!(opts, config), to: TLS
   defdelegate controlling_process(conn, pid), to: TLS
   defdelegate peername(conn), to: TLS

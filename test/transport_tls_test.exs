@@ -101,9 +101,30 @@ defmodule NodeWire.TransportTLSTest do
 
   test "the last frame arrives before the connection closes" do
     {client, server} = connected()
-    assert :ok = TLS.close(server, "reject", 1000)
+
+    # A session ends after closing.
+    {closer, ref} =
+      spawn_monitor(fn ->
+        receive do
+          :close -> :ok = TLS.close(server, "reject", 500)
+        end
+      end)
+
+    :ok = TLS.controlling_process(server, closer)
+    send(closer, :close)
     assert {:ok, "reject", client} = TLS.recv_control(client, 1000)
+    # The peer may close first, until the time is up.
+    assert {:error, :timeout, client} = TLS.recv_control(client, 200)
     assert {:error, :closed, _} = TLS.recv_control(client, 1000)
+    assert_receive {:DOWN, ^ref, :process, _, :normal}, 1000
+  end
+
+  test "a close ends as soon as the peer has closed" do
+    {client, server} = connected()
+    peer = Task.async(fn -> TLS.recv_control(client, 1000) && TLS.close(client, nil, 0) end)
+    {elapsed, :ok} = :timer.tc(fn -> TLS.close(server, "reject", 5000) end, :millisecond)
+    assert elapsed < 1000
+    Task.await(peer)
   end
 
   test "a failed control frame reports the reason" do
@@ -192,7 +213,7 @@ defmodule NodeWire.TransportTLSTest do
            }
 
     assert_raise ArgumentError, "client TLS verify must be :verify_peer or :verify_none", fn ->
-      TLS.validate!([options: [verify: :sometimes]], config)
+      TLS.validate!([host: "localhost", port: 1, options: [verify: :sometimes]], config)
     end
   end
 
