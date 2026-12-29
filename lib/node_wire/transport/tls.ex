@@ -96,12 +96,8 @@ defmodule NodeWire.Transport.TLS do
   @impl true
   def handshake(%{socket: socket}, c) do
     case :ssl.handshake(socket, c.tls_timeout) do
-      {:ok, socket} ->
-        {:ok, conn(socket, c)}
-
-      _ ->
-        :ssl.close(socket, 0)
-        {:error, :tls_handshake_failed}
+      {:ok, socket} -> {:ok, conn(socket, c)}
+      _ -> {:error, :tls_handshake_failed}
     end
   end
 

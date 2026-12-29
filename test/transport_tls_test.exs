@@ -145,6 +145,22 @@ defmodule NodeWire.TransportTLSTest do
     assert {:error, :tls_verification_failed} = Task.await(client)
   end
 
+  test "a failed handshake leaves the connection for close/3" do
+    {listener, config} = listen()
+    {:ok, client} = :gen_tcp.connect(~c"localhost", TLS.port(listener), active: false)
+    :gen_tcp.send(client, "GET / HTTP/1.1\r\n\r\n")
+    {:ok, pending} = TLS.accept(listener)
+
+    {elapsed, result} = :timer.tc(fn -> TLS.handshake(pending, config) end, :millisecond)
+    assert result == {:error, :tls_handshake_failed}
+    assert elapsed < 1000
+
+    close = Task.async(fn -> TLS.close(pending, nil, 0) end)
+    assert closed?(client)
+    :gen_tcp.close(client)
+    assert :ok = Task.await(close)
+  end
+
   test "a discarded connection is closed" do
     {listener, _} = listen()
     {:ok, client} = :gen_tcp.connect(~c"localhost", TLS.port(listener), active: false)

@@ -18,7 +18,8 @@ defmodule NodeWire.Transport do
   @callback close_listener(listener :: term()) :: :ok
   @callback accept(listener :: term()) ::
               {:ok, pending :: term()} | {:retry, atom()} | {:refused, atom()} | {:error, term()}
-  # Closes the pending connection when it fails.
+  # Leaves the pending connection open when it fails, so that the caller can report the
+  # failure before close/3, which may wait for the peer.
   @callback handshake(pending :: term(), NodeWire.Config.t()) :: {:ok, conn()} | {:error, atom()}
   @callback discard(pending :: term()) :: :ok
   @callback connect(NodeWire.Config.t()) :: {:ok, conn()} | {:error, atom()}
@@ -46,8 +47,12 @@ defmodule NodeWire.Transport do
   @callback allow_lanes(conn()) :: conn()
 
   # The last frame is CLOSE after activate/1 and REJECT before it. It must reach the
-  # peer if it can.
-  @callback close(conn(), last_frame :: binary() | nil, timeout_ms :: non_neg_integer()) :: :ok
+  # peer if it can. Also closes a pending connection whose handshake failed.
+  @callback close(
+              pending_or_conn :: term(),
+              last_frame :: binary() | nil,
+              timeout_ms :: non_neg_integer()
+            ) :: :ok
 
   @spec resolve!(term()) :: {module(), keyword()}
   def resolve!({:tls, opts}), do: {NodeWire.Transport.TLS, opts}

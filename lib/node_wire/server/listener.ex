@@ -83,12 +83,21 @@ defmodule NodeWire.Server.Listener do
     do: NodeWire.Events.emit(:connection_refused, NodeWire.Config.conn(s.c), reason)
 
   defp bootstrap(pending, s) do
-    case s.c.transport_module.handshake(pending, s.c) do
+    case handshake(pending, s) do
       {:ok, link} -> start_session(link, s)
-      {:error, reason} -> refused(s, reason)
+      :failed -> s.c.transport_module.close(pending, nil, 0)
+      :crashed -> s.c.transport_module.discard(pending)
+    end
+  end
+
+  # Reports a failure before the close, which may wait for the peer.
+  defp handshake(pending, s) do
+    with {:error, reason} <- s.c.transport_module.handshake(pending, s.c) do
+      refused(s, reason)
+      :failed
     end
   catch
-    _, _ -> s.c.transport_module.discard(pending)
+    _, _ -> :crashed
   end
 
   defp start_session(link, s) do

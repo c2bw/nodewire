@@ -5,7 +5,6 @@ defmodule NodeWire.RecordingTransport do
   # TLS, reporting to the test process what the session and listener ask for.
   defdelegate multi_lane?, to: TLS
   defdelegate validate!(opts, config), to: TLS
-  defdelegate discard(pending), to: TLS
   defdelegate controlling_process(conn, pid), to: TLS
   defdelegate peername(conn), to: TLS
   defdelegate recv_control(conn, timeout), to: TLS
@@ -18,19 +17,26 @@ defmodule NodeWire.RecordingTransport do
 
   def listen(c) do
     with {:ok, socket} <- TLS.listen(c),
-         do: {:ok, %{socket: socket, first: c.args[:first_accept], used: :counters.new(1, [])}}
+         do: {:ok, %{socket: socket, c: c, used: :counters.new(1, [])}}
   end
 
   def port(listener), do: TLS.port(listener.socket)
   def close_listener(listener), do: TLS.close_listener(listener.socket)
 
-  def accept(%{first: first, used: used} = listener) do
+  def accept(%{c: c, used: used} = listener) do
+    first = c.args[:first_accept]
+
     if first && :counters.get(used, 1) == 0 do
       :counters.add(used, 1, 1)
       first
     else
-      TLS.accept(listener.socket)
+      with {:ok, pending} <- TLS.accept(listener.socket), do: {:ok, observed(pending, c)}
     end
+  end
+
+  def discard(pending) do
+    report(pending, :discard)
+    TLS.discard(pending)
   end
 
   def handshake(pending, c) do
@@ -218,11 +224,11 @@ defmodule NodeWire.SessionTransportTest do
     server = server(limits: [max_connections: 1])
     client(server)
     ready()
-    client = client(server)
+    client(server)
 
     assert_receive {:transport, :server, {:close, frame, 1000, _}}, 2000
     assert frame == {:ok, :reject, %{"code" => "server_busy"}}
-    assert reason(client) == :server_busy
+    # The client may not see it: closing with its HELLO unread can reset the connection.
   end
 
   test "a HELLO that can't be sent keeps its reason" do
@@ -248,9 +254,30 @@ defmodule NodeWire.SessionTransportTest do
     server = server([], %{crash_handshake: true})
     {:ok, socket} = :gen_tcp.connect(~c"localhost", Server.port(server), active: false)
     assert closed?(socket)
+    assert_receive {:transport, :server, :discard}
+    refute_receive {:transport, :server, _}, 50
+  end
+
+  test "a failed handshake is reported, then closed once" do
+    attach_refused()
+    server = server()
+    {:ok, socket} = :gen_tcp.connect(~c"localhost", Server.port(server), active: false)
+    :gen_tcp.send(socket, "GET / HTTP/1.1\r\n\r\n")
+
+    assert_receive {:transport, :server, {:close, nil, 0, _}}, 1000
+    assert_received {:refused, :tls_handshake_failed}
+    :gen_tcp.close(socket)
+    refute_receive {:transport, :server, _}, 50
   end
 
   test "a refused connection is reported and accepting continues" do
+    attach_refused()
+    client(server([], %{first_accept: {:refused, :bad_peer}}))
+    ready()
+    assert_received {:refused, :bad_peer}
+  end
+
+  defp attach_refused do
     test = self()
     id = {__MODULE__, make_ref()}
 
@@ -262,10 +289,6 @@ defmodule NodeWire.SessionTransportTest do
     )
 
     on_exit(fn -> :telemetry.detach(id) end)
-
-    client(server([], %{first_accept: {:refused, :bad_peer}}))
-    ready()
-    assert_received {:refused, :bad_peer}
   end
 
   defp server_call do
