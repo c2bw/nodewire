@@ -120,7 +120,13 @@ receiver would close the connection.
    until rule 2 requires them to be delivered. In the second case they are checked
    against the receiver's current phase, as on TLS.
 4. A graceful close is also an ordering point: messages sent before it arrive first,
-   if they can within the close deadline.
+   if they can within the close deadline. The receiver handles everything that arrived
+   before it reports the closure, with the peer's reason, as on TLS. Closing therefore
+   takes as long as its handlers need, with two exceptions that drop the messages not yet
+   handled. One is a handler that is waiting at a send limit when the connection is lost.
+   The other is a backlog that outlasts `receive_timeout_ms`: no more heartbeats arrive, so
+   the connection ends with `:heartbeat_timeout`. On TLS that is about when the limit
+   passes. On QUIC it can be later, by an amount that varies.
 
 ### Sending
 
@@ -179,11 +185,16 @@ replaces the `reserved_message?/1` list.
   or `:max_packet_bytes` if larger) stop one stalled lane from using the whole
   allowance. `:max_pending_messages` and `:max_pending_bytes` remain the totals for the
   connection. On QUIC their defaults become four times the lane limits; on TLS they
-  don't change. Limits set by the user always apply as given. **[call]**
+  don't change, and an unset lane limit is raised to a larger total.
+  Limits set by the user always apply as given. **[call]**
 - Handler actions don't count toward admission today, and are held back only because
-  writes block. When a lane's unfinished handler sends exceed the lane limit, the
-  session blocks until it drains, which is today's behavior. Without this, a handler
-  could fill memory. **[call]**
+  writes block. When a handler's unfinished sends exceed a lane's limits, or the
+  connection's summed over all lanes, the session blocks until they no longer do, which
+  is today's behavior. The send that passes a limit is the one that waits. Without this,
+  a handler could fill memory. **[call]**
+- Handler and caller sends are counted separately, so together they can reach about twice
+  the total. If both sides' handlers wait at once, neither reads, and the connection
+  closes after `send_timeout_ms`. TLS does the same, with larger amounts.
 
 ## TLS adapter
 
@@ -206,7 +217,12 @@ version and the number of lanes it accepts. NodeWire's own HELLO and ACCEPT don'
 On every stream, records are a type byte, a 32-bit length and a body.
 
 The server doesn't read lanes until negotiation succeeds, so an unauthenticated client
-can't deliver messages.
+can't deliver messages. It refuses a client that opens a lane before ACCEPT, as honest
+ones never do. It can't check while `authenticate/3` runs, so until then such a client
+can fill the connection's receive window.
+
+Only the latest heartbeat that the session hasn't handled yet is kept, so that a peer
+can't fill memory with them while a handler waits.
 
 ### Lane lifecycle **[call]**
 
@@ -214,7 +230,8 @@ Keys such as file names are unbounded, but streams aren't, so lanes have to be r
 without breaking order:
 
 - Each side opens at most the number of lanes the peer accepts, 16 by default
-  (`:max_lanes`). Lanes are numbered by the sender.
+  (`:max_lanes`), and no more than its own limit, as its send window is sized for that.
+  Lanes are numbered by the sender.
 - An idle lane is finished after a second, or sooner if another lane needs its place.
 - After reading a finished lane to its end and handing over its messages, the receiver
   replies DONE with the lane's number on the control stream.
@@ -256,6 +273,9 @@ could leave the control stream with no credit, and heartbeats would then fail.
 - NodeWire sets `connection_window` to at least `(max_lanes + 2) * stream_window`.
   `stream_window` defaults to 1 MiB, giving 18 MiB. Smaller user values raise, as do
   combinations above the 256 MiB that `quicx` allows.
+- `connection_window` is also the send window. A peer with a larger `stream_window` can
+  let unread lanes fill it, which delays heartbeats. Both sides should use the same
+  values. This is documented, not solved.
 - Incomplete messages could need `max_lanes * max_packet_bytes`. The numbered lanes
   instead share a receive budget (`:max_receive_bytes`, by default four times 16 MiB, or
   four times `:max_packet_bytes` if that is larger). A lane reserves a message's full
@@ -266,7 +286,8 @@ could leave the control stream with no credit, and heartbeats would then fail.
   up to `:max_packet_bytes`, so a stalled transfer on another lane can't leave it
   without room. It still waits at ordering points.
 - A connection therefore buffers at most `:max_receive_bytes` plus `:max_packet_bytes`,
-  plus one chunk of up to 64 KiB per stream.
+  plus one chunk of up to 64 KiB per stream. That counts message bytes. The memory
+  behind them can be about 1.5 times as much, because buffers grow in steps.
 - Lanes with complete messages are served in turn, so a busy one can't starve the rest.
 - The QUIC stream limit is set to twice `:max_lanes` plus two, because `quicx` opens
   streams synchronously and returned credit can arrive after DONE. If opening with a
@@ -275,15 +296,20 @@ could leave the control stream with no credit, and heartbeats would then fail.
 ### Writes
 
 `quicx` allows one write at a time per stream. The adapter queues per lane and writes in
-pieces of at most 256 KiB, each with `send_timeout_ms`. On QUIC that setting therefore
-means "no progress for this long", so slow links need less tuning. **[call]**
+pieces of at most 256 KiB. A write that stops partway goes on from there. It fails, and
+closes the connection, only when no lane has had a byte accepted for `send_timeout_ms`,
+checked in steps of a tenth of it. A handler waiting at a send limit also counts a DONE as
+progress. Heartbeats never count. On QUIC the setting therefore means "no progress for this
+long", so slow links need less tuning. It must still exceed the link's queueing delay plus
+a round trip, because nothing is accepted while a lost packet is sent again. **[call]**
 
 ### Closing
 
 `quicx` discards undelivered data when a connection closes. A graceful close sends SYNC
 and CLOSE, finishes its streams, and waits up to 1 second for the peer to close.
-A receiver of CLOSE closes at once. The identity is released before this wait, as
-reconnecting clients shouldn't be refused because of it. **[call]**
+A receiver of CLOSE closes once it has handled the messages before it. The identity is
+released before this wait, as reconnecting clients shouldn't be refused because of it.
+**[call]**
 
 Failures such as an invalid frame or a heartbeat timeout close immediately.
 
@@ -296,21 +322,28 @@ supervised GenServers.
 - `:max_handshakes` maps to `max_pending_handshakes`.
 - At `:max_connections`, the worker answers on the control stream with REJECT
   `server_busy`, so clients see the same reason as on TLS.
-- Failed handshakes emit `:connection_refused`.
+- Failed handshakes emit `:connection_refused`. Clients that stall, or that `quicx`
+  refuses at `max_pending_handshakes`, don't, as `quicx` doesn't report them.
+- `listen` retries for up to 2 seconds while the port is taken, or while `quicx` reports
+  `:closed` because it is restarting itself. A closed listener keeps its port until its
+  connections have drained, so a restart would otherwise fail.
+- If `quicx` loses the listener, the acceptor exits and the supervisor restarts the
+  server's processes. With port 0 the new listener gets another port.
 
 ### Options
 
 NodeWire owns `:alpn`, the stream limits, `:datagrams` (off), `:early_data` (off),
-`:handshake_timeout` and `:timeout`; passing one raises. It also defaults
-`keep_alive_interval` to 10 seconds on clients. Otherwise QUIC's 30-second idle limit
+`:handshake_timeout`, `:max_pending_handshakes` and `:timeout`; passing one raises. It
+also defaults `keep_alive_interval` to 10 seconds on clients. Otherwise QUIC's 30-second idle limit
 would drop quiet connections that have heartbeats turned off. That idle limit also
 notices a server that has vanished, replacing `:tcp_user_timeout_ms`.
 
 ## Telemetry
 
 Existing events keep their names on both transports, including `:tls_connected`, since
-QUIC uses TLS 1.3. All events gain `transport` metadata. Message events gain `order`,
-the declared group, but never the key, which may be sensitive. `:socket_write` measures
+QUIC uses TLS 1.3. All events gain `transport` metadata. `:message_received`,
+`:socket_write` and `:send_accepted` gain `order`, the declared group, but never the key,
+which may be sensitive. `:socket_write` measures
 from handing over the message until the transport accepts it.
 
 ## Delivery order

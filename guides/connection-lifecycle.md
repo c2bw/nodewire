@@ -1,6 +1,6 @@
 # Connection lifecycle
 
-1. **Connect:** the client opens a TLS connection.
+1. **Connect:** the client opens a [TLS or QUIC](transports.md) connection.
 2. **Authenticate:** it sends the credentials from `handshake_data/2`, and the
    server's `authenticate/3` returns an identity.
 3. **Negotiate:** both sides agree on a protocol version and capabilities, then
@@ -91,8 +91,9 @@ lower the client's `interval_ms` or the server's heartbeat timeout.
 ## Heartbeats
 
 Clients send a heartbeat every 10 seconds, and servers close connections that go 30
-seconds without one. Other traffic doesn't count. Set either value to `nil` to turn
-it off:
+seconds without one. Other traffic doesn't count. On TLS, a
+[large message](sending-messages.md#large-messages-on-slow-links) can delay them. Set
+either value to `nil` to turn it off:
 
 ```elixir
 heartbeat: [send_interval_ms: 10_000, receive_timeout_ms: nil]
@@ -101,7 +102,7 @@ heartbeat: [send_interval_ms: 10_000, receive_timeout_ms: nil]
 ## Detecting a lost server
 
 A server can vanish without closing the connection, for example after a power
-failure. On Linux, clients drop the connection once data they sent has gone
+failure. On TLS, clients on Linux drop the connection once data they sent has gone
 unacknowledged for 30 seconds. An idle client only sends heartbeats, so noticing can
 take about 40 seconds with the default interval. Change the limit on the client:
 
@@ -113,7 +114,10 @@ If `send_timeout_ms` is above 30 seconds, the default rises to match it. `nil` t
 the check off, and the operating system may then take 15 minutes or more. That is
 also what happens on systems other than Linux, where this setting has no effect.
 
-This doesn't catch a server program that hangs while its machine keeps running. To
+On QUIC, every system notices within about 40 seconds too, but the setting is
+[`max_idle_timeout`](transports.md#timeouts).
+
+Neither catches a server program that hangs while its machine keeps running. To
 catch that too, on any system, set the `heartbeat` option's `send_interval_ms` on the
 server and `receive_timeout_ms` on the client.
 

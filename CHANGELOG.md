@@ -17,6 +17,45 @@ public API and behavior; internal refactors are included when they affect users.
 - Functions and modules hidden from the API documentation are implementation
   details and are not covered by the public API compatibility policy.
 
+## 0.2.0 - Unreleased
+
+Connections can now run over QUIC, and messages can opt out of waiting for each other.
+TLS remains the default choice. Existing protocols and settings need no changes, and
+TLS endpoints work with 0.1.x in both directions.
+
+### Added
+
+- QUIC, with `transport: {:quic, options}` and the optional `quicx` dependency. The
+  "Choosing a transport" guide explains when to use it.
+- `order:` on protocol messages, and `key:` on `send` and `:send` actions, choose which
+  messages must stay in order. This only makes a difference on QUIC. See the "Ordering"
+  guide.
+- Limits: `:max_lane_pending_messages` and `:max_lane_pending_bytes` for sends with the
+  same order and key, and `:max_lanes` and `:max_receive_bytes` for QUIC. On QUIC, a
+  handler's own sends wait when they exceed these or the `:max_pending_*` limits.
+- `message_order/0` on protocol modules.
+- `transport` in `NodeWire.Conn` and in the metadata of every telemetry event, and
+  `order` in that of `:socket_write`, `:send_accepted` and `:message_received`.
+
+### Changed
+
+- `handle_sent/3` still runs before `send` returns, but later messages may already have
+  been sent. In practice this only shows on QUIC.
+- `:socket_write` telemetry measures until the transport accepts the message.
+- When a send closes the connection, its caller gets the error before
+  `handle_disconnect/3` runs and before the socket closes.
+- `send` and `notify` return `{:error, :stale_connection}` while a connection is closing,
+  instead of `{:error, {:outcome_unknown, :connection_lost}}`.
+- When an action returned by a callback crashes, for example because
+  `handle_phase_change/4` raises, `handle_disconnect/3` receives the state that callback
+  returned instead of the one before it. It now also runs if the action came from
+  `handle_negotiated/2`; previously it was skipped and `:handshake_rejected` was emitted.
+
+### Fixed
+
+- Crash reports of a connection no longer include the last message it received or its
+  log, which could contain payloads.
+
 ## 0.1.3
 
 Agents now recover from more failures, and busy servers accept them faster. Check

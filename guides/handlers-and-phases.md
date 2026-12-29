@@ -63,11 +63,15 @@ Callbacks can return a list of actions, which run in order:
 | --- | --- |
 | `{:send, {name, payload}}` | Sends a message |
 | `{:send, {name, payload}, tag: tag}` | Sends, then calls `handle_sent/3` with the tag |
+| `{:send, {name, payload}, key: key}` | Sends in order with [the same key](ordering.md#keys); combines with `tag` |
 | `{:phase, phase}` | Moves to a phase listed in `next` |
 | `{:close, reason}` | Closes the connection; must be last |
 
 If an action fails, the connection closes and later actions don't run. Messages
 already sent can't be taken back.
+
+`handle_sent/3` runs once its own message is written. On QUIC, that can be after later
+actions have run and later messages have been sent.
 
 ## Doing slow work
 

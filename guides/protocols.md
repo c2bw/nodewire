@@ -16,7 +16,8 @@ defmodule MyApp.Wire do
 end
 ```
 
-See `NodeWire.Protocol` for the naming rules and limits.
+See `NodeWire.Protocol` for the naming rules and limits, and [Ordering](ordering.md) for
+messages that needn't arrive in order.
 
 ## Changing a protocol
 
@@ -82,8 +83,9 @@ Use `validate_outgoing/4` to check or transform messages before they are sent.
 
 ## Wire format
 
-You only need this to write a peer in another language or to debug traffic. Each
-frame has a 4-byte big-endian length, followed by:
+You only need this to write a peer in another language or to debug traffic. It covers
+TLS; QUIC carries the same frames, but wraps and spreads them over streams in a way that
+isn't documented. Each frame has a 4-byte big-endian length, followed by:
 
 | Bytes | Value |
 | --- | --- |
