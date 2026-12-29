@@ -15,6 +15,8 @@ defmodule NodeWire.Client do
   Connecting, authentication and readiness are asynchronous. Invalid
   configuration raises; observe `status/1` for subsequent connection failures.
   Handler state is initialized afresh on every connection attempt.
+
+  On QUIC, messages sent just before the client is stopped may be lost.
   """
   @spec start_link(NodeWire.options()) :: GenServer.on_start()
   def start_link(%NodeWire.Config{} = c),

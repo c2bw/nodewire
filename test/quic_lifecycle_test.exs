@@ -140,12 +140,11 @@ defmodule NodeWire.QuicLifecycleTest do
   end
 
   # What was sent must arrive before the connection ends, as on TLS.
-  for transport <- [:quic, :tls],
-      stop <- [:client_handler, :server_handler, :handle_sent, :client_supervisor] do
+  for transport <- [:quic, :tls], stop <- [:client_handler, :server_handler, :handle_sent] do
     @tag transport: transport, stop: stop
     test "messages sent before a stop arrive on #{transport}: #{stop}",
          %{transport: transport, stop: stop} do
-      {server, client, conn, id} = delayed(transport)
+      {server, client, conn} = delayed(transport)
       from = if stop == :server_handler, do: :server, else: :client
 
       send = fn message, opts ->
@@ -160,9 +159,6 @@ defmodule NodeWire.QuicLifecycleTest do
       for n <- 1..10, do: assert(send.({:metric, n}, []) == :ok)
 
       case stop do
-        :client_supervisor ->
-          stop_supervised!(id)
-
         :handle_sent ->
           assert {:error, _} = send.({:job, {11, large}}, on_sent: :stop)
 
@@ -185,8 +181,39 @@ defmodule NodeWire.QuicLifecycleTest do
     end
   end
 
+  # The old connection must be gone before the new one asks for the same identity.
+  @one_try %{duplicate_identity: :permanent}
+
+  test "a client that its supervisor restarts comes back online" do
+    {_, client, conn} = delayed(:quic, reconnect_policy: @one_try)
+    assert Client.send(client, {:job, 1}) == :ok
+    assert_receive {:got, :server, {:job, 1}}, 1000
+
+    {:ok, supervisor} = ExUnit.fetch_test_supervisor()
+    :ok = Supervisor.terminate_child(supervisor, Client)
+    {:ok, client} = Supervisor.restart_child(supervisor, Client)
+
+    assert_receive {:nodewire, :ready, %{id: id}, nil}, 2000
+    refute id == conn.id
+    eventually(fn -> client_conn(client) end)
+    assert Client.send(client, {:job, 2}) == :ok
+  end
+
+  test "a client whose handler stops comes back online" do
+    reconnect = [enabled: true, initial_interval_ms: 1, interval_ms: 1]
+    {_, client, conn} = delayed(:quic, reconnect_policy: @one_try, reconnect: reconnect)
+    large = :binary.copy("a", 200_000)
+    for n <- 1..10, do: assert(Client.send(client, {:chunk, large}, key: n) == :ok)
+    :ok = Connection.notify(client_conn(client), :stop)
+
+    assert_receive {:nodewire, :ready, %{id: id}, nil}, 3000
+    refute id == conn.id
+    # The old connection delivered everything first.
+    assert length(received(:server)) == 10
+  end
+
   test "stopping without having sent anything isn't an error for the peer" do
-    {_, _, conn, _} = delayed(:quic)
+    {_, _, conn} = delayed(:quic)
     :ok = Connection.notify(conn, :stop)
     assert_receive {:handled_disconnect, :client, :transport_closed}, 1000
   end
@@ -219,8 +246,8 @@ defmodule NodeWire.QuicLifecycleTest do
     end
   end
 
-  # Both ends, 25 ms apart on QUIC: {server, client, server's connection, client's child id}.
-  defp delayed(transport) do
+  # Both ends, 25 ms apart on QUIC: {server, client, server's connection}.
+  defp delayed(transport, extra \\ []) do
     {options, client_options} =
       if transport == :quic,
         do: {@server_files, [cacertfile: @ca]},
@@ -233,12 +260,11 @@ defmodule NodeWire.QuicLifecycleTest do
     port = if transport == :quic, do: elem(TestUdpProxy.start(port, delay_ms: 25), 1), else: port
 
     connect = {transport, [host: "localhost", port: port, options: client_options]}
-    id = make_ref()
-    opts = TestTLS.client_opts(self(), port, opts(transport: connect))
-    client = start_supervised!({Client, opts}, id: id)
+    opts = TestTLS.client_opts(self(), port, opts([transport: connect] ++ extra))
+    client = start_supervised!({Client, opts})
     assert_receive {:nodewire, :ready, conn, nil}, 2000
     eventually(fn -> client_conn(client) end)
-    {server, client, conn, id}
+    {server, client, conn}
   end
 
   defp client_conn(client), do: Client.status(client).connection

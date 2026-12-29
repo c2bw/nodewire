@@ -110,11 +110,10 @@ defmodule NodeWire.Session do
 
   def handle_call(_, _, s), do: {:reply, {:error, :stale_connection}, s}
 
-  # The client was stopped, or crashed.
-  def handle_info({:DOWN, _, :process, manager, reason}, %{manager: manager} = s) do
-    orderly = reason in [:normal, :shutdown] or match?({:shutdown, _}, reason)
-    stop(:transport_closed, if(orderly, do: finish(s), else: s))
-  end
+  # Closes at once, even if the client was stopped in order. A supervisor may already be
+  # starting the next one, which the server refuses while this connection has its identity.
+  def handle_info({:DOWN, _, :process, manager, _}, %{manager: manager} = s),
+    do: stop(:transport_closed, s)
 
   def handle_info({:nw_timer, kind, token}, s) do
     if s.timers[kind] && elem(s.timers[kind], 0) == token do

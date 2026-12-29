@@ -332,17 +332,17 @@ released before this wait, as reconnecting clients shouldn't be refused because 
 When a session ends a healthy connection on purpose without a CLOSE, it does the same but
 sends no frame, so the peer still sees `:transport_closed`, as on TLS. The peer then has no
 reason to close first, so the sender waits until everything is acknowledged, for at most
-the same second. This covers `{:stop, reason, state}` from any callback, and a client that
-its supervisor stops. **[call]**
+the same second. This covers `{:stop, reason, state}` from any callback. A client that then
+reconnects by itself starts only after the old session has ended. **[call]**
 
 Failures such as an invalid frame, a heartbeat timeout or a crash close immediately, so a
 hostile peer can't hold a place longer this way.
 
 What remains differs from TLS, where the operating system delivers what was sent. Stopping
-a server, `Client.disconnect/1`, `Client.reconnect/1` and kills end the session without its
-cleanup, so on QUIC messages can be lost although `send` returned `:ok`. A session asked to
-finish first would outlive `disconnect/1`, and after `reconnect/1` its identity could still
-be taken. The guides recommend ending with a `:close` action or `Server.disconnect/3`.
+a client or server, `Client.disconnect/1`, `Client.reconnect/1` and kills close at once, so
+on QUIC messages can be lost although `send` returned `:ok`. If the old session finished
+first, it would outlive the client. A supervisor's restart or `reconnect/1` would then be
+refused with `:duplicate_identity`, for good if the policy makes that permanent. The guides recommend ending with a `:close` action or `Server.disconnect/3`.
 
 When the peer or a timeout closes the connection, `quicx` still returns the data that had
 arrived. The adapter reports the loss once the session wants a frame and none can come any
