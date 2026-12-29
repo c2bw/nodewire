@@ -1,9 +1,16 @@
 defmodule NodeWire.QuicLifecycleHandler do
   use NodeWire.Handler
   def init(args), do: {:ok, args}
-  def authenticate(%{"token" => "secret"}, _, s), do: {:ok, "node-01", s}
+  def authenticate(%{"token" => "secret"} = c, _, s), do: {:ok, c["identity"] || "node-01", s}
   def authenticate(_, _, s), do: {:error, :denied, s}
-  def handshake_data(_, s), do: {:ok, %{"token" => Map.get(s, :token, "secret")}, s}
+
+  def handshake_data(_, s) do
+    credentials = %{"token" => Map.get(s, :token, "secret")}
+
+    {:ok, if(s[:identity], do: Map.put(credentials, "identity", s.identity), else: credentials),
+     s}
+  end
+
   def validate_message(_, payload, _, _), do: {:ok, payload}
 
   def handle_message(message, conn, s) do
@@ -210,6 +217,159 @@ defmodule NodeWire.QuicLifecycleTest do
     refute id == conn.id
     # The old connection delivered everything first.
     assert length(received(:server)) == 10
+  end
+
+  # Ends that don't come from a handler
+  for {name, from} <- [
+        disconnect: :client,
+        reconnect: :client,
+        stop_client: :client,
+        exit_client: :client,
+        stop_server: :server
+      ],
+      transport <- [:quic, :tls] do
+    @tag ending: name, from: from, transport: transport
+    test "messages sent before the end arrive on #{transport}: #{name}",
+         %{ending: ending, from: from, transport: transport} do
+      # On TLS, the server may still be reading from the old connection.
+      policy = if transport == :quic, do: @one_try, else: %{}
+      reconnect = [enabled: true, initial_interval_ms: 50, interval_ms: 50]
+      {server, client, _} = delayed(transport, reconnect_policy: policy, reconnect: reconnect)
+      large = :binary.copy("a", 200_000)
+
+      send = fn message, opts ->
+        if from == :server,
+          do: Server.send(server, "node-01", message, opts),
+          else: Client.send(client, message, opts)
+      end
+
+      for n <- 1..10, do: assert(send.({:job, {n, large}}, []) == :ok)
+      for n <- 1..10, do: assert(send.({:chunk, {n, large}}, key: rem(n, 3)) == :ok)
+
+      {elapsed, _} =
+        ms(fn ->
+          case ending do
+            :disconnect -> :ok = Client.disconnect(client)
+            :reconnect -> :ok = Client.reconnect(client)
+            :stop_client -> :ok = stop_supervised(Client)
+            :exit_client -> :ok = GenServer.stop(client, :shutdown)
+            :stop_server -> :ok = stop_supervised(Server)
+          end
+        end)
+
+      assert elapsed < 2000
+      peer = if from == :server, do: :client, else: :server
+
+      for n <- 1..10 do
+        assert_receive {:got, ^peer, {:job, {^n, _}}}, 2000
+        assert_receive {:got, ^peer, {:chunk, {^n, _}}}, 2000
+      end
+
+      # The new connection wasn't refused because of the old one.
+      if ending == :reconnect, do: assert_receive({:nodewire, :ready, _, nil}, 2000)
+    end
+  end
+
+  test "ending waits at most about a second for a peer that is gone" do
+    for ending <- [:disconnect, :stop_client, :stop_server] do
+      server = server()
+      {proxy, port} = TestUdpProxy.start(Server.port(server))
+      client = client(port)
+      assert_receive {:nodewire, :ready, _, nil}, 2000
+      eventually(fn -> client_conn(client) end)
+      :ok = TestUdpProxy.block(proxy)
+      :ok = Server.send(server, "node-01", {:job, 1})
+      :ok = Client.send(client, {:job, 1})
+
+      {elapsed, _} =
+        ms(fn ->
+          case ending do
+            :disconnect -> Client.disconnect(client)
+            :stop_client -> GenServer.stop(client, :shutdown)
+            :stop_server -> stop_supervised!(Server)
+          end
+        end)
+
+      assert elapsed in 900..2000
+      if Process.alive?(client), do: Process.exit(client, :kill)
+      if ending != :stop_server, do: stop_supervised!(Server)
+    end
+  end
+
+  test "a server that stops delivers to every client, and logs nothing" do
+    server = server()
+    port = Server.port(server)
+    large = :binary.copy("a", 200_000)
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        for n <- 1..20 do
+          client(port, handler_args: %{test: self(), token: "secret", identity: "node-#{n}"})
+        end
+
+        eventually(fn -> length(Server.connections(server)) == 20 end)
+        eventually(fn -> Enum.all?(Server.connections(server), &(&1.phase == :ready)) end)
+
+        for n <- 1..20,
+            k <- 1..5,
+            do: :ok = Server.send(server, "node-#{n}", {:chunk, large}, key: k)
+
+        {elapsed, :ok} = ms(fn -> stop_supervised(Server) end)
+        assert elapsed < 1500
+        for _ <- 1..100, do: assert_receive({:got, :client, {:chunk, _}}, 2000)
+      end)
+
+    assert log == ""
+  end
+
+  test "a server can stop right after starting" do
+    for _ <- 1..20 do
+      server()
+      {elapsed, _} = ms(fn -> stop_supervised!(Server) end)
+      assert elapsed < 1000
+    end
+  end
+
+  test "a client still ends with the process that started it" do
+    port = Server.port(server())
+    transport = {:quic, [host: "localhost", port: port, options: [cacertfile: @ca]]}
+    opts = TestTLS.client_opts(self(), port, opts(transport: transport))
+    test = self()
+
+    starter =
+      spawn(fn ->
+        {:ok, client} = Client.start_link(opts)
+        send(test, {:client, client})
+        Process.sleep(:infinity)
+      end)
+
+    assert_receive {:client, client}
+    assert_receive {:nodewire, :ready, _, nil}, 2000
+    ref = Process.monitor(client)
+    Process.exit(starter, :shutdown)
+    assert_receive {:DOWN, ^ref, :process, _, :shutdown}, 2000
+    assert_receive {:nodewire, :disconnected, _, _}, 2000
+  end
+
+  test "a busy handler doesn't hold up a disconnect" do
+    {server, client, _} = delayed(:quic, handler_args: %{test: self(), slow_ms: 4000})
+    :ok = Server.send(server, "node-01", {:job, 1})
+    Process.sleep(200)
+    session = client_conn(client).owner
+    {elapsed, :ok} = ms(fn -> Client.disconnect(client) end)
+    assert elapsed < 2000
+    refute Process.alive?(session)
+  end
+
+  test "disconnecting leaves no processes behind" do
+    {_, client, _} = delayed(:quic)
+    %{owner: owner, admission: admission} = client_conn(client)
+    :ok = Client.disconnect(client)
+    refute Process.alive?(owner)
+    eventually(fn -> not (is_pid(admission) and Process.alive?(admission)) end)
+    # A disconnect doesn't run the callback, on either transport.
+    refute_received {:handled_disconnect, :client, _}
+    assert %{state: :disconnected, connection: nil} = Client.status(client)
   end
 
   test "stopping without having sent anything isn't an error for the peer" do

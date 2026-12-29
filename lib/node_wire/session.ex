@@ -5,8 +5,48 @@ defmodule NodeWire.Session do
 
   @close_timeout_ms 1_000
 
+  # A session gets this long to deliver what was sent, and to notice that it should.
+  @finish_timeout_ms @close_timeout_ms + 500
+
   def start_link(arg), do: GenServer.start_link(__MODULE__, arg)
   def start(arg), do: GenServer.start(__MODULE__, arg)
+
+  @doc """
+  Ends sessions once their peers have received what was sent, and kills those that take
+  too long. With `:stopped`, their handlers' `handle_disconnect/3` runs, with `:killed` it
+  doesn't. Returns when all have ended.
+  """
+  def finish_all(pids, how) do
+    monitors =
+      for pid <- pids, into: %{} do
+        ref = Process.monitor(pid)
+        send(pid, {:nw_finish, how})
+        {ref, pid}
+      end
+
+    timer = Process.send_after(self(), {:nw_finish_timeout, monitors}, @finish_timeout_ms)
+    await_finished(monitors, monitors)
+    Process.cancel_timer(timer)
+
+    receive do
+      {:nw_finish_timeout, ^monitors} -> :ok
+    after
+      0 -> :ok
+    end
+  end
+
+  defp await_finished(left, _) when map_size(left) == 0, do: :ok
+
+  defp await_finished(left, all) do
+    receive do
+      {:DOWN, ref, :process, _, _} when is_map_key(left, ref) ->
+        await_finished(Map.delete(left, ref), all)
+
+      {:nw_finish_timeout, ^all} ->
+        for {_, pid} <- left, do: Process.exit(pid, :kill)
+        await_finished(left, all)
+    end
+  end
 
   def init({c, registry, manager}) do
     if manager, do: Process.monitor(manager)
@@ -110,8 +150,16 @@ defmodule NodeWire.Session do
 
   def handle_call(_, _, s), do: {:reply, {:error, :stale_connection}, s}
 
-  # Closes at once, even if the client was stopped in order. A supervisor may already be
-  # starting the next one, which the server refuses while this connection has its identity.
+  # From finish_all/2. The client or server waits, so that no successor is refused because this
+  # connection still has its identity.
+  def handle_info({:nw_finish, :stopped}, s), do: stop(:transport_closed, finish(s))
+
+  def handle_info({:nw_finish, :killed}, s) do
+    close_admission(s)
+    {:stop, :normal, s |> finish() |> answer_callers() |> close()}
+  end
+
+  # The client was killed or crashed. A supervisor may already be starting the next one.
   def handle_info({:DOWN, _, :process, manager, _}, %{manager: manager} = s),
     do: stop(:transport_closed, s)
 
@@ -261,7 +309,7 @@ defmodule NodeWire.Session do
 
   defp reserved_message?(message, _)
        when is_tuple(message) and tuple_size(message) > 0 and
-              elem(message, 0) in [:nodewire_app, :nw_timer],
+              elem(message, 0) in [:nodewire_app, :nw_timer, :nw_finish],
        do: true
 
   defp reserved_message?(message, s), do: s.c.transport_module.own_message?(message)

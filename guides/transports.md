@@ -10,8 +10,6 @@ through almost any network. It is the better choice when:
 - your messages are small, or all have to arrive in order
 - agents run on a platform without a [prebuilt `quicx`](#adding-quic)
 - agents still use NodeWire 0.1.x, which only has TLS
-- you want to [renew certificates](tls.md#renewing-certificates) without closing
-  connections
 
 **Use QUIC when large transfers share a connection with messages that shouldn't wait
 for them.** TLS sends everything in one line, so a large message delays the ones behind
@@ -82,7 +80,7 @@ again later.
 | IPv6 client | `:inet6` | Automatic |
 | Require client certificates | `verify: :verify_peer, fail_if_no_peer_cert: true`, with `cacertfile` | `verify_client: :required`, with `cacertfile` |
 | Notice a vanished peer | `tcp_user_timeout_ms` | `max_idle_timeout` |
-| Use a renewed certificate | Replace the files | Replace the files and restart the server |
+| Use a [renewed certificate](tls.md#renewing-certificates) | `NodeWire.Server.reload_certs/1`, or wait a few minutes | `NodeWire.Server.reload_certs/1` |
 
 [Turning off verification](tls.md#turning-off-verification) is as risky on QUIC as it
 is on TLS.
@@ -249,12 +247,10 @@ send to it.
   messages it has received. If both close at the same moment, each may wait the full
   second.
 - When a connection ends, messages sent just before may be lost, even if `send` returned
-  `:ok`. On TLS the operating system still delivers them. On QUIC they get up to a second
-  if you use a `{:close, reason}` action or `NodeWire.Server.disconnect/3`, or if a
-  callback returns `{:stop, reason, state}`. They get no time if you or a supervisor stop
-  the client or the server, if you call `NodeWire.Client.disconnect/1` or
-  `NodeWire.Client.reconnect/1`, or after an error. So finish with a `:close` action or
-  `NodeWire.Server.disconnect/3`, and stop the rest after that.
+  `:ok`. On TLS the operating system still delivers them. On QUIC they get about a second,
+  and stopping or disconnecting takes that long if the other side is slow or gone. They
+  get no time after an error, or if the client, the server or the connection's process is
+  killed or crashes.
 - If `quicx` loses a server's socket, the server's processes are restarted, which closes
   its connections. With `port: 0` it then has a new port, so call
   `NodeWire.Server.port/1` again.

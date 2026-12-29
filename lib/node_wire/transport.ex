@@ -10,12 +10,17 @@ defmodule NodeWire.Transport do
           | {:closed, atom()}
 
   @callback multi_lane?() :: boolean()
+  # Whether sent messages are lost if their session dies before the peer has them. If so,
+  # sessions are finished before they, their client or their server are stopped.
+  @callback needs_finish?() :: boolean()
   # The result is kept as config.transport_opts.
   @callback validate!(opts :: keyword(), NodeWire.Config.t()) :: term()
 
   @callback listen(NodeWire.Config.t()) :: {:ok, listener :: term()} | {:error, atom()}
   @callback port(listener :: term()) :: :inet.port_number()
   @callback close_listener(listener :: term()) :: :ok
+  # Reads the certificate and key files again, for new connections.
+  @callback reload_certs(listener :: term(), NodeWire.Config.t()) :: :ok | {:error, term()}
   @callback accept(listener :: term()) ::
               {:ok, pending :: term()} | {:retry, atom()} | {:refused, atom()} | {:error, term()}
   # Leaves the pending connection open when it fails, so that the caller can report the

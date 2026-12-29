@@ -4,6 +4,7 @@ defmodule NodeWire.RecordingTransport do
 
   # TLS, reporting to the test process what the session and listener ask for.
   defdelegate multi_lane?, to: TLS
+  defdelegate needs_finish?, to: TLS
   defdelegate validate!(opts, config), to: TLS
   defdelegate controlling_process(conn, pid), to: TLS
   defdelegate peername(conn), to: TLS
@@ -21,6 +22,7 @@ defmodule NodeWire.RecordingTransport do
 
   def port(listener), do: TLS.port(listener.socket)
   def close_listener(listener), do: TLS.close_listener(listener.socket)
+  def reload_certs(listener, c), do: TLS.reload_certs(listener.socket, c)
 
   def accept(%{c: c, used: used} = listener) do
     first = c.args[:first_accept]

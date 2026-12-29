@@ -98,6 +98,9 @@ if Code.ensure_loaded?(Quicx) do
     def multi_lane?, do: true
 
     @impl true
+    def needs_finish?, do: true
+
+    @impl true
     defdelegate validate!(opts, c), to: Options
 
     @impl true
@@ -134,6 +137,12 @@ if Code.ensure_loaded?(Quicx) do
     def close_listener(listener) do
       Quicx.close(listener)
       :ok
+    end
+
+    @impl true
+    def reload_certs(listener, c) do
+      certs = Keyword.take(c.transport_opts, [:certfile, :keyfile, :cert, :key, :sni_certs])
+      Quicx.reload_certs(listener, certs)
     end
 
     @impl true

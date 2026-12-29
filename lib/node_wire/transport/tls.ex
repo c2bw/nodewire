@@ -33,6 +33,9 @@ defmodule NodeWire.Transport.TLS do
   def multi_lane?, do: false
 
   @impl true
+  def needs_finish?, do: false
+
+  @impl true
   def validate!(opts, c) do
     # Erlang socket options may be bare atoms such as :inet6, which Keyword rejects.
     {tls, socket_flags} =
@@ -83,6 +86,10 @@ defmodule NodeWire.Transport.TLS do
     :ssl.close(listener)
     :ok
   end
+
+  # Erlang reads the files for each connection, but caches them for the whole node.
+  @impl true
+  def reload_certs(_, _), do: :ssl.clear_pem_cache()
 
   @impl true
   def accept(listener) do

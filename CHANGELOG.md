@@ -17,6 +17,23 @@ public API and behavior; internal refactors are included when they affect users.
 - Functions and modules hidden from the API documentation are implementation
   details and are not covered by the public API compatibility policy.
 
+## 0.2.1 - Unreleased
+
+### Added
+
+- `NodeWire.Server.reload_certs/1` makes new connections use renewed certificate files,
+  without closing existing connections. On QUIC, this previously needed a restart.
+
+### Fixed
+
+- On QUIC, messages sent just before `NodeWire.Client.disconnect/1`,
+  `NodeWire.Client.reconnect/1` or an ordinary stop of a client or server could be lost
+  although `send` returned `:ok`. They now get about a second to arrive, so these can take
+  that long if the peer is slow or gone. Messages can still be lost if a process is killed
+  or crashes.
+- On TLS, a client turned away by a full server could see `:transport_closed` instead of
+  `:server_busy`.
+
 ## 0.2.0
 
 Connections can now run over QUIC, and messages can opt out of waiting for each other.
