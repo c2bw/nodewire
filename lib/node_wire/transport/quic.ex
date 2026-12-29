@@ -14,8 +14,9 @@ if Code.ensure_loaded?(Quicx) do
       :handshake_failure
     ]
 
-    # Failures of accept/1 that aren't the peer's.
-    @local_errors [:closed, :busy, :internal, :invalid_handle, :invalid_options, :not_owner]
+    # Failures of accept/1 that aren't the peer's. The listener is still usable, so existing
+    # connections must survive.
+    @local_errors [:busy, :internal, :invalid_handle, :invalid_options, :not_owner]
 
     @accept_wait_ms 5_000
     @control_priority 2
@@ -33,11 +34,10 @@ if Code.ensure_loaded?(Quicx) do
       :control,
       # From the peer's preface
       :peer_lanes,
+      # :unsent | :sent | :broken. A partly written one can't be repeated or followed.
+      preface: :unsent,
       # Received on the control stream but not yet returned
-      buffer: "",
-      # Lanes that arrived before the control stream, newest first. quicx resets a stream
-      # once its handle is unused.
-      early: []
+      buffer: ""
     ]
 
     @impl true
@@ -72,7 +72,8 @@ if Code.ensure_loaded?(Quicx) do
       case Quicx.accept(listener, @accept_wait_ms) do
         {:ok, quic} -> {:ok, %__MODULE__{quic: quic}}
         {:error, :timeout} -> accept(listener)
-        {:error, reason} when reason in @local_errors -> {:error, reason}
+        {:error, :closed} -> {:error, :closed}
+        {:error, reason} when reason in @local_errors -> {:retry, reason}
         {:error, _} -> {:refused, :tls_handshake_failed}
       end
     end
@@ -122,39 +123,66 @@ if Code.ensure_loaded?(Quicx) do
       deadline = deadline(conn.send_timeout)
 
       with {:ok, conn} <- open_control(conn, deadline) do
-        case Quicx.send(conn.control, Record.encode(:frame, frame), remaining(deadline)) do
-          :ok -> {:ok, conn}
+        with false <- early_lane?(conn),
+             :ok <- Quicx.send(conn.control, Record.encode(:frame, frame), remaining(deadline)) do
+          {:ok, conn}
+        else
+          true -> {:error, :invalid_handshake, conn}
           {:error, reason} -> {:error, error(reason), conn}
         end
       end
     end
 
     # Streams don't follow the connection to a new owner, so this waits for the first use.
+    # The stream is kept even if a later step fails, as there can't be a second one.
     defp open_control(%{control: nil} = conn, deadline) do
-      with {:ok, stream, conn} <- control_stream(conn, deadline),
-           :ok <- Quicx.set_priority(stream, @control_priority),
-           preface = Record.encode(:preface, conn.max_lanes),
-           :ok <- Quicx.send(stream, preface, remaining(deadline)) do
-        {:ok, %{conn | control: stream}}
-      else
-        {:error, reason, conn} -> {:error, error(reason), conn}
+      case control_stream(conn, deadline) do
+        {:ok, stream} -> open_control(%{conn | control: stream}, deadline)
         {:error, reason} -> {:error, error(reason), conn}
       end
     end
 
+    defp open_control(%{preface: :unsent} = conn, deadline) do
+      preface = Record.encode(:preface, conn.max_lanes)
+
+      with :ok <- Quicx.set_priority(conn.control, @control_priority),
+           :ok <- Quicx.send(conn.control, preface, remaining(deadline)) do
+        {:ok, %{conn | preface: :sent}}
+      else
+        {:error, {:partial, _, reason}} -> {:error, error(reason), %{conn | preface: :broken}}
+        {:error, reason} -> {:error, error(reason), conn}
+      end
+    end
+
+    defp open_control(%{preface: :broken} = conn, _), do: {:error, :closed, conn}
     defp open_control(conn, _), do: {:ok, conn}
 
-    defp control_stream(%{role: :client} = conn, deadline) do
-      with {:ok, stream} <- Quicx.open_stream(conn.quic, :bidi, remaining(deadline)),
-           do: {:ok, stream, conn}
-    end
+    defp control_stream(%{role: :client} = conn, deadline),
+      do: Quicx.open_stream(conn.quic, :bidi, remaining(deadline))
 
     defp control_stream(%{role: :server} = conn, deadline) do
       case Quicx.accept_stream(conn.quic, remaining(deadline)) do
-        {:ok, %{direction: :bidi} = stream} -> {:ok, stream, conn}
-        # The stream limit bounds these.
-        {:ok, lane} -> control_stream(%{conn | early: [lane | conn.early]}, deadline)
-        {:error, reason} -> {:error, reason, conn}
+        {:ok, %{direction: :bidi} = stream} ->
+          with :ok <- Quicx.setopts(conn.quic, active_streams: :once), do: {:ok, stream}
+
+        {:ok, _lane} ->
+          {:error, :invalid_handshake}
+
+        error ->
+          error
+      end
+    end
+
+    # Honest clients open lanes only after ACCEPT. Unread ones would let a client that never
+    # authenticates fill the receive window. On clients, lanes may overtake ACCEPT, and wait
+    # in quicx until activate/1.
+    defp early_lane?(%{role: :client}), do: false
+
+    defp early_lane?(%{quic: quic}) do
+      receive do
+        {:quicx, ^quic, {:stream, _}} -> true
+      after
+        0 -> false
       end
     end
 
@@ -167,7 +195,7 @@ if Code.ensure_loaded?(Quicx) do
           {:ok, frame, %{conn | buffer: rest}}
 
         :more ->
-          case Quicx.recv(conn.control, 0, remaining(deadline)) do
+          case receive_control(conn, deadline) do
             {:ok, data} -> read_frame(%{conn | buffer: conn.buffer <> data}, deadline)
             :eof -> {:error, :closed, conn}
             {:error, reason} -> {:error, error(reason), conn}
@@ -175,6 +203,32 @@ if Code.ensure_loaded?(Quicx) do
 
         {:error, _} ->
           {:error, :invalid_handshake, conn}
+      end
+    end
+
+    defp receive_control(%{role: :client} = conn, deadline),
+      do: Quicx.recv(conn.control, 0, remaining(deadline))
+
+    # Also notices lanes, so it can't use recv/3.
+    defp receive_control(conn, deadline) do
+      with :ok <- Quicx.setopts(conn.control, active: :once) do
+        with nil <- control_message(conn, remaining(deadline)),
+             _ = Quicx.setopts(conn.control, active: false),
+             # Data may have arrived just before that.
+             nil <- control_message(conn, 0),
+             do: {:error, :timeout}
+      end
+    end
+
+    defp control_message(%{quic: quic, control: control}, timeout) do
+      receive do
+        {:quicx, ^quic, {:stream, _}} -> {:error, :invalid_handshake}
+        {:quicx, ^control, {:data, data}} -> {:ok, data}
+        {:quicx, ^control, :finished} -> :eof
+        {:quicx, ^control, {:error, reason}} -> {:error, reason}
+        {:quicx, ^control, {:reset, _} = reason} -> {:error, reason}
+      after
+        timeout -> nil
       end
     end
 
@@ -206,7 +260,6 @@ if Code.ensure_loaded?(Quicx) do
     defp remaining(deadline), do: max(deadline - System.monotonic_time(:millisecond), 0)
 
     defp error({:partial, _, reason}), do: error(reason)
-    defp error({:tls, detail}), do: tls_error(detail)
     defp error(:transport), do: :closed
     defp error(reason) when is_atom(reason), do: reason
     # The peer closed the connection, or reset or stopped the stream.

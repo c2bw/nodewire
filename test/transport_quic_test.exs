@@ -62,6 +62,12 @@ defmodule NodeWire.TransportQUICTest do
   defp preface, do: Record.encode(:preface, 16)
   defp frame(data), do: [preface(), Record.encode(:frame, data)]
 
+  defp open(conn, direction, data) do
+    {:ok, stream} = Quicx.open_stream(conn, direction)
+    :ok = Quicx.send(stream, data)
+    stream
+  end
+
   # An unfinished stream is reset once its handle is unused.
   defp hold(stream), do: Quicx.finish(stream)
 
@@ -184,25 +190,68 @@ defmodule NodeWire.TransportQUICTest do
     hold(stream)
   end
 
-  test "lanes opened before the control stream don't take its place" do
+  test "a server refuses a lane that arrives before the handshake ends" do
     {listener, config} = listen()
-    client = raw_client(QUIC.port(listener))
-    server = accept(listener, config)
-    {:ok, lane} = Quicx.open_stream(client, :uni)
-    :ok = Quicx.send(lane, "early")
-    assert {:error, :timeout, server} = QUIC.recv_control(server, 100)
 
-    {:ok, control} = Quicx.open_stream(client, :bidi)
-    :ok = Quicx.send(control, frame("hello"))
+    # Before the control stream, and after it but before a complete frame.
+    for data <- [nil, preface()] do
+      client = raw_client(QUIC.port(listener))
+      server = accept(listener, config)
+      control = if data, do: open(client, :bidi, data)
+      waiting = Task.async(fn -> receive do: (:go -> QUIC.recv_control(server, 5_000)) end)
+      :ok = QUIC.controlling_process(server, waiting.pid)
+      send(waiting.pid, :go)
+      Process.sleep(50)
+      lane = open(client, :uni, "early")
+
+      assert {:ok, {:error, :invalid_handshake, _}} = Task.yield(waiting, 1_000)
+      # Until here an unused stream could be reset.
+      for stream <- [control, lane], stream, do: hold(stream)
+    end
+  end
+
+  test "a server doesn't accept a client whose lane came before ACCEPT" do
+    {client, control, server} = raw_control(frame("hello"))
     assert {:ok, "hello", server} = QUIC.recv_control(server, 1000)
-
-    # Its handle is kept, so the lane isn't stopped.
-    :erlang.garbage_collect()
-    Process.sleep(50)
-    assert :ok = Quicx.send(lane, "still open")
-    assert {:ok, _} = QUIC.send_control(server, "accept")
+    lane = open(client, :uni, "early")
+    Process.sleep(100)
+    assert {:error, :invalid_handshake, _} = QUIC.send_control(server, "accept")
     hold(lane)
     hold(control)
+  end
+
+  test "a client may get lanes before ACCEPT" do
+    {client, server} = connected()
+    assert {:ok, client} = QUIC.send_control(client, "hello")
+    assert {:ok, "hello", server} = QUIC.recv_control(server, 1000)
+    lane = open(server.quic, :uni, "early")
+    assert {:error, :timeout, client} = QUIC.recv_control(client, 100)
+
+    :erlang.garbage_collect()
+    assert :ok = Quicx.send(lane, "still open")
+    assert {:ok, server} = QUIC.send_control(server, "accept")
+    assert {:ok, "accept", client} = QUIC.recv_control(client, 1000)
+    hold(lane)
+    QUIC.close(client, nil, 0)
+    QUIC.close(server, nil, 0)
+  end
+
+  test "a control stream that fails at first is kept" do
+    {_, stream, server} = raw_control(preface())
+    :ok = Quicx.stop_sending(stream, 7)
+    Process.sleep(50)
+    assert {:error, :closed, server} = QUIC.recv_control(server, 1000)
+    assert %{direction: :bidi} = server.control
+
+    # Waiting for a second one would take the whole second.
+    {elapsed, result} = :timer.tc(fn -> QUIC.recv_control(server, 1000) end, :millisecond)
+    assert {:error, :closed, _} = result
+    assert elapsed < 500
+    hold(stream)
+  end
+
+  test "only a closed listener stops accepting" do
+    assert {:retry, :invalid_handle} = QUIC.accept(:not_a_listener)
   end
 
   test "a peer that is gone is reported" do

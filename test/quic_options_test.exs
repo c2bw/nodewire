@@ -153,8 +153,10 @@ defmodule NodeWire.QuicOptionsTest do
       assert_raise ArgumentError, "QUIC clients need a :host", fn -> build.(transport) end
     end
 
-    for transport <- [[host: "localhost"], [host: "localhost", port: 70_000]] do
-      assert_raise ArgumentError, "QUIC needs a :port from 0 to 65535", fn ->
+    for port <- [[], [port: 0], [port: 70_000]] do
+      transport = [host: "localhost"] ++ port
+
+      assert_raise ArgumentError, "QUIC clients need a :port from 1 to 65535", fn ->
         build.(transport)
       end
     end

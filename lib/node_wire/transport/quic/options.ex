@@ -65,8 +65,11 @@ defmodule NodeWire.Transport.QUIC.Options do
     if role == :client and not (is_binary(host) or is_list(host) or is_tuple(host)),
       do: raise(ArgumentError, "QUIC clients need a :host")
 
-    unless transport[:port] in 0..65_535,
-      do: raise(ArgumentError, "QUIC needs a :port from 0 to 65535")
+    # Only a server can let the system choose.
+    lowest = if role == :server, do: 0, else: 1
+
+    unless transport[:port] in lowest..65_535,
+      do: raise(ArgumentError, "QUIC #{role}s need a :port from #{lowest} to 65535")
   end
 
   # Options written for :ssl would otherwise only fail once connecting.
