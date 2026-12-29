@@ -17,6 +17,16 @@ public API and behavior; internal refactors are included when they affect users.
 - Functions and modules hidden from the API documentation are implementation
   details and are not covered by the public API compatibility policy.
 
+## 0.2.2 - Unreleased
+
+### Added
+
+- One server can accept both TLS and QUIC clients: `transport: [tls: [...], quic: [...]]`.
+  They share one list of identities, so `NodeWire.Server.send/4` finds an agent on either.
+  If one transport fails, agents on the other stay connected. See
+  [Using both](guides/transports.md#using-both).
+- `NodeWire.Server.port/2` returns the port of a given transport.
+
 ## 0.2.1
 
 ### Added

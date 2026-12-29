@@ -56,6 +56,19 @@ defmodule NodeWire.Config do
     :max_receive_bytes
   ]
 
+  # One for each transport, because some defaults depend on it.
+  def build_server(opts) do
+    transports = opts |> Keyword.fetch!(:transport) |> List.wrap()
+    if transports == [], do: raise(ArgumentError, "a server needs at least one transport")
+    configs = for t <- transports, do: build(Keyword.put(opts, :transport, t), :server)
+    modules = Enum.map(configs, & &1.transport_module)
+
+    if Enum.uniq(modules) != modules,
+      do: raise(ArgumentError, "a server can use each transport only once")
+
+    configs
+  end
+
   def build(opts, role) do
     check_options!(opts, role)
     protocols = NodeWire.Negotiation.validate!(Keyword.fetch!(opts, :protocols))

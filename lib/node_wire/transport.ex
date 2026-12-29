@@ -77,6 +77,9 @@ defmodule NodeWire.Transport do
       else: raise(ArgumentError, "unknown transport")
   end
 
+  def resolve!(transports) when is_list(transports),
+    do: raise(ArgumentError, "a client uses one transport, not a list")
+
   def resolve!(_), do: raise(ArgumentError, "unknown transport")
 
   # The name used in snapshots and telemetry.

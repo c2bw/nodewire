@@ -24,7 +24,8 @@ defmodule NodeWire do
       `:cacertfile`. Clients verify the server's certificate and hostname by default;
       `verify: :verify_none` on TLS, or `verify: :none` on QUIC, disables server
       authentication. QUIC needs the optional `quicx` dependency, and raises without
-      it. See [Choosing a transport](transports.html).
+      it. A server can use both, with a list: `[tls: options, quic: options]`.
+      See [Choosing a transport](transports.html).
 
   Optional settings:
 
@@ -76,8 +77,8 @@ defmodule NodeWire do
   | `:max_packet_bytes` | 16,777,216 |
   | `:max_handshake_packet_bytes` | 16,384 |
   | `:max_control_packet_bytes` | 16,384 |
-  | `:max_connections` (server) | 1,024 |
-  | `:max_handshakes` (server) | 1,024 |
+  | `:max_connections` (server, all transports together) | 1,024 |
+  | `:max_handshakes` (server, per transport) | 1,024 |
   | `:max_pending_messages` (per connection) | 256; on QUIC, four times `:max_lane_pending_messages` |
   | `:max_pending_bytes` (per connection) | 16,777,216, or `:max_packet_bytes` if larger; on QUIC, four times `:max_lane_pending_bytes` |
   | `:max_lane_pending_messages` (per lane) | 256 |
@@ -150,7 +151,7 @@ defmodule NodeWire do
           | {:handler_args, term()}
           | {:name, GenServer.name()}
           | {:phases, phases()}
-          | {:transport, transport()}
+          | {:transport, transport() | [transport()]}
           | {:handshake, [{:timeout_ms, pos_integer()} | {:required_capabilities, [String.t()]}]}
           | {:tls_handshake_timeout_ms, pos_integer()}
           | {:readiness_timeout_ms, pos_integer()}

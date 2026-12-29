@@ -17,8 +17,8 @@ it, including heartbeats. QUIC, which runs over UDP, can send several messages s
 side, and a lost packet only delays the ones it belongs to. For this to help, you must
 [say which messages needn't wait](ordering.md). Heartbeats never do.
 
-One server uses one transport, and a client doesn't fall back from one to the other. To
-serve both, or to move agents gradually, [run two servers](#running-both).
+One server can [accept both](#using-both). Each client uses one, and doesn't fall back to
+the other.
 
 ## Configuration
 
@@ -221,19 +221,38 @@ If untrusted machines can reach the server:
 The data is never handled, and a client that is refused or takes longer than the
 handshake's `timeout_ms` is dropped along with it.
 
-## Running both
+## Using both
 
-TCP and UDP ports are separate, so two servers can share a port number:
+Give a server a list to let some agents use TLS and others QUIC, or to move them from one
+to the other gradually:
 
 ```elixir
-children = [
-  {NodeWire.Server, [name: MyApp.TLSServer, transport: {:tls, tls}] ++ options},
-  {NodeWire.Server, [name: MyApp.QUICServer, transport: {:quic, quic}] ++ options}
-]
+files = [certfile: "server.pem", keyfile: "server.key"]
+
+{NodeWire.Server,
+ name: MyApp.Server,
+ transport: [
+   tls: [port: 5000, options: files],
+   quic: [port: 5000, options: files]
+ ],
+ # ...
+}
 ```
 
-Each has its own connections, identities and limits. Look for an agent on both when you
-send to it.
+Both can have the same port number, because TCP and UDP ports are separate.
+`NodeWire.Server.port(server, :quic)` returns the port of one of them.
+
+- **Agents** are found by identity, whichever transport they use, so `NodeWire.Server.send/4`
+  works as before. An agent that changes its transport is refused as a
+  `:duplicate_identity` until its old connection has ended.
+- **Options** outside `transport` apply to both, but defaults that differ, such as that of
+  `send_timeout_ms`, still do. `max_connections` is the total for both. `max_handshakes`
+  applies to each, so that many new connections on one don't hold up the other.
+- **If one fails**, for example because its port was taken, agents on the other stay
+  connected. The server tries again every 2 seconds and logs a warning. When it starts,
+  both must work.
+- **When the server stops**, they stop one after the other, so with agents that don't
+  respond this can take 1.5 seconds for each.
 
 ## Other differences
 
