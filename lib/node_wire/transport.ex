@@ -47,10 +47,11 @@ defmodule NodeWire.Transport do
   @callback allow_lanes(conn()) :: conn()
 
   # The last frame is CLOSE after activate/1 and REJECT before it. It must reach the
-  # peer if it can. Also closes a pending connection whose handshake failed.
+  # peer if it can. With :finish, so must the messages sent before, but no frame follows.
+  # nil closes at once. Also closes a pending connection whose handshake failed.
   @callback close(
               pending_or_conn :: term(),
-              last_frame :: binary() | nil,
+              last_frame :: binary() | :finish | nil,
               timeout_ms :: non_neg_integer()
             ) :: :ok
 

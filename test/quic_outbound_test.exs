@@ -333,6 +333,29 @@ defmodule NodeWire.QuicOutboundTest do
     assert {[], _} = done(s, 1)
   end
 
+  test "close without a last frame finishes every lane" do
+    {_, s} = send(Outbound.new(16), @a, "a")
+    assert {[{:write, :default, [_, sync: 1]}], s} = s |> Outbound.close(nil) |> readable()
+    assert {[], s} = written(s, :default)
+    refute Outbound.closed?(s)
+    assert {[{:finish, 1}, {:finish, :default}], s} = written(s, 1)
+    assert Outbound.closed?(s)
+    assert {[], _} = send(s, :default, "too late")
+  end
+
+  test "close without a last frame waits for a default message" do
+    {_, s} = send(Outbound.new(16), :default, "a")
+    {[], s} = Outbound.close(s, nil)
+    refute Outbound.closed?(s)
+    assert {[{:finish, :default}], s} = written(s, :default)
+    assert Outbound.closed?(s)
+  end
+
+  test "close leaves a default lane alone that was never written to" do
+    assert {[], s} = Outbound.close(Outbound.new(16), nil)
+    assert Outbound.closed?(s)
+  end
+
   test "close follows an ordering point that is still finishing" do
     {_, s} = send(Outbound.new(16), @a, "a")
     {[{:write, :default, [_, sync: 1]}], s} = point(s, :leave)

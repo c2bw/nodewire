@@ -20,7 +20,8 @@ defmodule NodeWire.Session do
       manager: manager,
       conn: conn,
       link: nil,
-      # The last frame to send when the link closes.
+      # The last frame to send when the link closes, or :finish to only let what was sent
+      # arrive. Errors leave it nil, which closes at once.
       goodbye: nil,
       app: nil,
       timers: %{},
@@ -109,8 +110,11 @@ defmodule NodeWire.Session do
 
   def handle_call(_, _, s), do: {:reply, {:error, :stale_connection}, s}
 
-  def handle_info({:DOWN, _, :process, manager, _}, %{manager: manager} = s),
-    do: stop(:transport_closed, s)
+  # The client was stopped, or crashed.
+  def handle_info({:DOWN, _, :process, manager, reason}, %{manager: manager} = s) do
+    orderly = reason in [:normal, :shutdown] or match?({:shutdown, _}, reason)
+    stop(:transport_closed, if(orderly, do: finish(s), else: s))
+  end
 
   def handle_info({:nw_timer, kind, token}, s) do
     if s.timers[kind] && elem(s.timers[kind], 0) == token do
@@ -738,7 +742,7 @@ defmodule NodeWire.Session do
 
       _ ->
         NodeWire.Events.emit(:send_ambiguous, s.conn, :post_send_failed)
-        {:fatal, {:outcome_unknown, :post_send_failed}, s}
+        {:fatal, {:outcome_unknown, :post_send_failed}, finish(s, result)}
     end
   end
 
@@ -777,7 +781,7 @@ defmodule NodeWire.Session do
             do: reason,
             else: :application_rejected
 
-        {:error, reason, %{s | app: app}}
+        {:error, reason, finish(%{s | app: app})}
 
       _ ->
         {:error, :invalid_callback, s}
@@ -884,8 +888,8 @@ defmodule NodeWire.Session do
           publish(s, if(next == s.c.ready, do: :ready, else: :phase_changed))
           {:ok, s}
 
-        _ ->
-          {:error, :phase_callback_failed, s}
+        other ->
+          {:error, :phase_callback_failed, finish(s, other)}
       end
     else
       {:error, :invalid_phase_transition, s}
@@ -912,6 +916,11 @@ defmodule NodeWire.Session do
     frame = Control.encode(:close, %{"reason" => code})
     {Control.decode_close_reason(code), %{s | goodbye: frame}}
   end
+
+  # The handler wants to stop, so nothing is wrong with the connection.
+  defp finish(s, {:stop, _, _}), do: finish(s)
+  defp finish(s, _), do: s
+  defp finish(s), do: %{s | goodbye: :finish}
 
   defp rejection(s, r)
        when r in [

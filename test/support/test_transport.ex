@@ -286,7 +286,7 @@ defmodule NodeWire.TestTransport do
     if last_frame && Enum.any?(conn.queues, fn {_, writes} -> writes != [] end),
       do: Process.sleep(timeout_ms)
 
-    if last_frame, do: deliver(conn, last_frame)
+    if is_binary(last_frame), do: deliver(conn, last_frame)
     Wire.close(conn.wire, conn.side)
   end
 

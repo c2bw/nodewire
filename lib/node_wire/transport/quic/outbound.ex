@@ -31,7 +31,7 @@ defmodule NodeWire.Transport.QUIC.Outbound do
     fence: 0,
     # Keys without a lane, oldest first: [{lane, queue}]
     waiting: [],
-    # What to do once every lane is finished: nil | :leave | {:close, frame}
+    # What to do once every lane is finished: nil | :leave | {:close, frame | nil}
     drain: nil,
     held: :queue.new(),
     closed: false,
@@ -51,8 +51,13 @@ defmodule NodeWire.Transport.QUIC.Outbound do
   @spec ordering_point(t(), :enter | :leave) :: {[command()], t()}
   def ordering_point(s, point) when point in [:enter, :leave], do: s |> submit(point) |> flush()
 
-  @spec close(t(), binary()) :: {[command()], t()}
+  # Finishes every lane, after a last frame if there is one.
+  @spec close(t(), binary() | nil) :: {[command()], t()}
   def close(s, frame), do: s |> submit({:close, frame}) |> flush()
+
+  # Whether everything has been written since close/2.
+  @spec closed?(t()) :: boolean()
+  def closed?(s), do: s.closed and s.lanes.default.writing == nil
 
   @spec written(t(), target()) :: {[command()], t()}
   def written(s, target) do
@@ -219,6 +224,16 @@ defmodule NodeWire.Transport.QUIC.Outbound do
   end
 
   defp drained(s, :leave), do: replay(s)
+
+  defp drained(s, {:close, nil}) do
+    s = %{s | closed: true, held: :queue.new()}
+
+    # A stream that ends without its :lane record is invalid.
+    case s.lanes.default do
+      %{writing: nil, header: []} -> command(s, {:finish, :default})
+      _ -> s
+    end
+  end
 
   defp drained(s, {:close, frame}),
     do: enqueue(%{s | closed: true, held: :queue.new()}, :default, message(nil, frame))

@@ -60,7 +60,7 @@ defmodule NodeWire.RecordingTransport do
   def allow_lanes(conn), do: report(conn, :allow_lanes)
 
   def close(conn, frame, timeout) do
-    report(conn, {:close, frame && NodeWire.Control.decode(frame), timeout, self()})
+    report(conn, {:close, decoded(frame), timeout, self()})
 
     if conn.args[:hold_close] do
       receive do
@@ -70,6 +70,9 @@ defmodule NodeWire.RecordingTransport do
 
     TLS.close(conn, frame, timeout)
   end
+
+  defp decoded(frame) when is_binary(frame), do: NodeWire.Control.decode(frame)
+  defp decoded(other), do: other
 
   defp observed(conn, c), do: Map.merge(conn, %{role: c.role, args: c.args})
 

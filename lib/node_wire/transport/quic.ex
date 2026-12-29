@@ -795,11 +795,28 @@ if Code.ensure_loaded?(Quicx) do
     def close(conn, frame, timeout) do
       deadline = deadline(timeout)
 
-      if conn.outbound,
-        do: goodbye(conn, frame, deadline),
-        else: reject(conn, frame, deadline)
+      cond do
+        frame == :finish -> finish(conn, deadline)
+        conn.outbound -> goodbye(conn, frame, deadline)
+        true -> reject(conn, frame, deadline)
+      end
 
       close(conn, nil, 0)
+    end
+
+    # Without a CLOSE the peer doesn't close, so this waits until it has received everything.
+    defp finish(%{outbound: nil}, _), do: :ok
+
+    defp finish(conn, deadline) do
+      written? = &Outbound.closed?(&1.outbound)
+
+      conn =
+        %{conn | demand: false}
+        |> sending(Outbound.close(conn.outbound, nil))
+        |> await_peer(deadline, written?)
+
+      if conn.lost == nil and written?.(conn),
+        do: Quicx.drain(conn.quic, remaining(deadline))
     end
 
     defp reject(conn, frame, deadline) do
@@ -815,11 +832,14 @@ if Code.ensure_loaded?(Quicx) do
       |> await_peer(deadline)
     end
 
-    defp await_peer(conn, deadline) do
+    defp await_peer(conn, deadline, done? \\ fn _ -> false end) do
       {events, conn} = take_events(conn)
-      failed = conn.lost || Enum.any?(events, fn {type, _} -> type in [:closed, :send_failed] end)
-      message = if failed, do: nil, else: receive_own(conn, remaining(deadline))
-      if message, do: message |> handle(conn) |> await_peer(deadline)
+
+      failed =
+        conn.lost != nil or Enum.any?(events, fn {type, _} -> type in [:closed, :send_failed] end)
+
+      message = if failed or done?.(conn), do: nil, else: receive_own(conn, remaining(deadline))
+      if message, do: message |> handle(conn) |> await_peer(deadline, done?), else: conn
     end
   end
 end

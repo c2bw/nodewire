@@ -34,6 +34,7 @@ library. That favors a clean boundary over a quick QUIC port.
 ### What would make this a failure
 
 - An application that works on TLS breaks on QUIC without having opted out of ordering.
+  One known exception is ending a connection abruptly, see "Closing".
 - TLS users lose reliability, or have to install QUIC.
 - One stalled transfer on QUIC still blocks everything else.
 
@@ -178,7 +179,7 @@ Exact names are left to the builder. These are the responsibilities:
 | Ask for the next frame | One application frame at a time, replacing `active: :once` |
 | Ordering point | Called when the sender enters or leaves ready |
 | Allow lanes | Called when the receiver first becomes ready |
-| Close | With an optional CLOSE frame and a deadline |
+| Close | At once, or within a deadline: after a last CLOSE or REJECT frame, or only once what was sent has arrived |
 
 The session must not mention `:ssl` or `Quicx`. A message left over from an old
 connection must be recognized and dropped, not passed to `handle_info/3`. The same check
@@ -328,7 +329,20 @@ A receiver of CLOSE closes once it has handled the messages before it. The ident
 released before this wait, as reconnecting clients shouldn't be refused because of it.
 **[call]**
 
-Failures such as an invalid frame or a heartbeat timeout close immediately.
+When a session ends a healthy connection on purpose without a CLOSE, it does the same but
+sends no frame, so the peer still sees `:transport_closed`, as on TLS. The peer then has no
+reason to close first, so the sender waits until everything is acknowledged, for at most
+the same second. This covers `{:stop, reason, state}` from any callback, and a client that
+its supervisor stops. **[call]**
+
+Failures such as an invalid frame, a heartbeat timeout or a crash close immediately, so a
+hostile peer can't hold a place longer this way.
+
+What remains differs from TLS, where the operating system delivers what was sent. Stopping
+a server, `Client.disconnect/1`, `Client.reconnect/1` and kills end the session without its
+cleanup, so on QUIC messages can be lost although `send` returned `:ok`. A session asked to
+finish first would outlive `disconnect/1`, and after `reconnect/1` its identity could still
+be taken. The guides recommend ending with a `:close` action or `Server.disconnect/3`.
 
 When the peer or a timeout closes the connection, `quicx` still returns the data that had
 arrived. The adapter reports the loss once the session wants a frame and none can come any

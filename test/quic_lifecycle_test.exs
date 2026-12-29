@@ -13,6 +13,16 @@ defmodule NodeWire.QuicLifecycleHandler do
   end
 
   def handle_info({:actions, actions}, _, s), do: {:noreply, s, actions}
+  def handle_info(:stop, _, s), do: {:stop, :done, s}
+  def handle_info(:crash, _, _), do: raise("crash")
+  def handle_info(:invalid, _, _), do: :invalid
+
+  def handle_sent(:stop, _, s), do: {:stop, :done, s}
+
+  def handle_disconnect(reason, conn, s) do
+    send(s.test, {:handled_disconnect, conn.role, reason})
+    :ok
+  end
 end
 
 defmodule NodeWire.QuicLifecycleTest do
@@ -127,6 +137,119 @@ defmodule NodeWire.QuicLifecycleTest do
     client = client(port, handler_args: %{test: self(), token: "wrong"})
     eventually(fn -> Client.status(client).reason != nil end)
     assert Client.status(client).reason == :authentication_failed
+  end
+
+  # What was sent must arrive before the connection ends, as on TLS.
+  for transport <- [:quic, :tls],
+      stop <- [:client_handler, :server_handler, :handle_sent, :client_supervisor] do
+    @tag transport: transport, stop: stop
+    test "messages sent before a stop arrive on #{transport}: #{stop}",
+         %{transport: transport, stop: stop} do
+      {server, client, conn, id} = delayed(transport)
+      from = if stop == :server_handler, do: :server, else: :client
+
+      send = fn message, opts ->
+        if from == :server,
+          do: Server.send(server, "node-01", message, opts),
+          else: Client.send(client, message, opts)
+      end
+
+      large = :binary.copy("a", 200_000)
+      for n <- 1..10, do: assert(send.({:job, {n, large}}, []) == :ok)
+      for n <- 1..10, do: assert(send.({:chunk, {n, large}}, key: rem(n, 3)) == :ok)
+      for n <- 1..10, do: assert(send.({:metric, n}, []) == :ok)
+
+      case stop do
+        :client_supervisor ->
+          stop_supervised!(id)
+
+        :handle_sent ->
+          assert {:error, _} = send.({:job, {11, large}}, on_sent: :stop)
+
+        _ ->
+          :ok = Connection.notify(if(from == :server, do: conn, else: client_conn(client)), :stop)
+      end
+
+      peer = if from == :server, do: :client, else: :server
+      assert_receive {:handled_disconnect, ^peer, reason}, 3000
+      # No CLOSE was sent.
+      assert reason == :transport_closed
+
+      got = received(peer)
+      jobs = if stop == :handle_sent, do: 11, else: 10
+      assert for({:job, {n, _}} <- got, do: n) == Enum.to_list(1..jobs)
+      chunks = for {:chunk, {n, _}} <- got, do: n
+      assert Enum.sort(chunks) == Enum.to_list(1..10)
+      for {_, ns} <- Enum.group_by(chunks, &rem(&1, 3)), do: assert(ns == Enum.sort(ns))
+      assert Enum.sort(for {:metric, n} <- got, do: n) == Enum.to_list(1..10)
+    end
+  end
+
+  test "stopping without having sent anything isn't an error for the peer" do
+    {_, _, conn, _} = delayed(:quic)
+    :ok = Connection.notify(conn, :stop)
+    assert_receive {:handled_disconnect, :client, :transport_closed}, 1000
+  end
+
+  test "a stop waits at most a second for a peer that is gone, and an error not at all" do
+    for {message, reason, range} <- [
+          {:stop, :application_rejected, 900..2000},
+          {:crash, :handle_info, 0..800},
+          {:invalid, :invalid_callback, 0..800}
+        ] do
+      server = server()
+      {proxy, port} = TestUdpProxy.start(Server.port(server))
+      client = client(port)
+      assert_receive {:nodewire, :ready, conn, nil}, 2000
+      :ok = TestUdpProxy.block(proxy)
+      :ok = Server.send(server, "node-01", {:job, 1})
+
+      {elapsed, _} =
+        ms(fn ->
+          :ok = Connection.notify(conn, message)
+          assert_receive {:handled_disconnect, :server, got}, 3000
+          assert if(is_atom(got), do: got, else: got.code) == reason
+        end)
+
+      assert elapsed in range
+      # The identity was free before the wait.
+      assert_received {:nodewire, :disconnected, _, _}
+      Process.exit(client, :kill)
+      stop_supervised!(Server)
+    end
+  end
+
+  # Both ends, 25 ms apart on QUIC: {server, client, server's connection, client's child id}.
+  defp delayed(transport) do
+    {options, client_options} =
+      if transport == :quic,
+        do: {@server_files, [cacertfile: @ca]},
+        else: {TestTLS.server_options(), TestTLS.client_options()}
+
+    listen = {transport, [port: 0, options: options]}
+    opts = TestTLS.server_opts(self(), opts(transport: listen))
+    server = start_supervised!({Server, opts})
+    port = Server.port(server)
+    port = if transport == :quic, do: elem(TestUdpProxy.start(port, delay_ms: 25), 1), else: port
+
+    connect = {transport, [host: "localhost", port: port, options: client_options]}
+    id = make_ref()
+    opts = TestTLS.client_opts(self(), port, opts(transport: connect))
+    client = start_supervised!({Client, opts}, id: id)
+    assert_receive {:nodewire, :ready, conn, nil}, 2000
+    eventually(fn -> client_conn(client) end)
+    {server, client, conn, id}
+  end
+
+  defp client_conn(client), do: Client.status(client).connection
+
+  # In the order in which they were handled
+  defp received(role) do
+    receive do
+      {:got, ^role, message} -> [message | received(role)]
+    after
+      0 -> []
+    end
   end
 
   test "messages that have arrived are handled after the peer has gone" do

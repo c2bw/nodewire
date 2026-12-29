@@ -218,7 +218,8 @@ defmodule NodeWire.Transport.TLS do
 
   @impl true
   def close(conn, last_frame, timeout_ms) do
-    if last_frame, do: :ssl.send(conn.socket, last_frame)
+    # The system still delivers what was sent before a close, so :finish needs nothing.
+    if is_binary(last_frame), do: :ssl.send(conn.socket, last_frame)
     # OTP 29 ignores the timeout once connected, and waits up to 5 s for the peer.
     :ssl.close(conn.socket, timeout_ms)
     :ok

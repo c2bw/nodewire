@@ -15,6 +15,10 @@ Inside a handler, return a [`:send` action](handlers-and-phases.md#actions).
 peer received or processed it. If you need to know, have the peer reply with a message
 of its own.
 
+On QUIC, stopping a server or calling `NodeWire.Client.disconnect/1` right after `:ok` can
+lose the message. To let it arrive, end the connection with a `{:close, reason}` action or
+`NodeWire.Server.disconnect/3`. [More on this](transports.md#other-differences).
+
 NodeWire never resends messages, including after a reconnect.
 
 | Error | Meaning | Safe to retry? |

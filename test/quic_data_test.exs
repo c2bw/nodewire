@@ -690,6 +690,30 @@ defmodule NodeWire.QuicDataTest do
     assert_receive {:server, {:closed, :transport_closed}}, 2000
   end
 
+  test "finishing writes everything too, and returns once it has arrived" do
+    {client, _} = pair()
+    test = self()
+
+    run(client, fn conn ->
+      conn =
+        for n <- 1..60, reduce: conn do
+          conn ->
+            {:pending, conn} = QUIC.send_message(conn, files(n), make_ref(), "#{n}")
+            conn
+        end
+
+      {elapsed, :ok} = :timer.tc(fn -> QUIC.close(conn, :finish, 5_000) end, :millisecond)
+      send(test, {:closed_after, elapsed})
+      conn
+    end)
+
+    frames = receive_frames(:server, 60)
+    assert Enum.sort(frames) == Enum.sort(for n <- 1..60, do: "#{n}")
+    assert_receive {:server, {:closed, :transport_closed}}, 2000
+    assert_receive {:closed_after, elapsed}, 1000
+    assert elapsed < 4_000
+  end
+
   test "keys and messages stay out of inspect" do
     {client, _} = pair()
 

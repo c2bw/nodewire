@@ -73,7 +73,8 @@ reconnect_policy: %{authentication_failed: :permanent, maintenance: :permanent}
   such as `:handle_message`.
 - A handler can use its own reason, such as `:maintenance` above, by returning
   `{:stop, :maintenance, state}`. Reasons not in the policy become
-  `:application_rejected`.
+  `:application_rejected`. The other side only sees `:transport_closed`. Messages sent
+  before the stop still arrive, on QUIC if they can within a second.
 
 After a permanent failure the client process keeps running but stays offline until you
 call `NodeWire.Client.reconnect/1`. `NodeWire.Client.disconnect/1` also stops a client

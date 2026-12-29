@@ -29,6 +29,9 @@ TLS endpoints work with 0.1.x in both directions.
   "Choosing a transport" guide explains when to use it. `:send_timeout_ms` defaults to
   15,000 there, and limits the time without progress instead of a whole message. On TLS
   it stays at 5,000.
+  When a connection ends on QUIC, messages sent just before can be lost although `send`
+  returned `:ok`, for example if you stop the server. Finish with a `:close` action or
+  `NodeWire.Server.disconnect/3`, which give them up to a second to arrive.
 - `order:` on protocol messages, and `key:` on `send` and `:send` actions, choose which
   messages must stay in order. This only makes a difference on QUIC. See the "Ordering"
   guide.

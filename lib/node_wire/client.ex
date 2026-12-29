@@ -60,13 +60,15 @@ defmodule NodeWire.Client do
   @doc """
   Kills the current session and disables retries until `reconnect/1` is called.
 
-  This does not perform a graceful CLOSE exchange. Exits if the client is unavailable.
+  This does not perform a graceful CLOSE exchange. On QUIC, messages sent just before may
+  be lost. Exits if the client is unavailable.
   """
   @spec disconnect(GenServer.server()) :: :ok
   def disconnect(client), do: GenServer.call(client, :disconnect)
 
   @doc """
-  Kills any existing session and starts a fresh asynchronous connection attempt.
+  Kills any existing session and starts a fresh asynchronous connection attempt. On QUIC,
+  messages sent just before may be lost.
 
   Re-enables attempts after `disconnect/1` or a permanent failure, and restarts the
   retry delay from its shortest. The configured
