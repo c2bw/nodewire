@@ -520,12 +520,11 @@ defmodule NodeWire.PendingSendTest do
     assert reason(client) == :transport_closed
   end
 
-  @heartbeat [heartbeat: [send_interval_ms: nil, receive_timeout_ms: 300]]
-
   # The client expects heartbeats, but the server sends none.
-  defp expecting_heartbeats do
+  defp expecting_heartbeats(timeout \\ 300) do
     attach(:heartbeat_timeout)
-    %{owner: owner} = pair = pair([limits: [max_lane_pending_messages: 1]], @heartbeat)
+    heartbeat = [heartbeat: [send_interval_ms: nil, receive_timeout_ms: timeout]]
+    %{owner: owner} = pair = pair([limits: [max_lane_pending_messages: 1]], heartbeat)
     TestTransport.stall(owner, @files)
     pair
   end
@@ -561,12 +560,13 @@ defmodule NodeWire.PendingSendTest do
   end
 
   test "a silent peer is noticed as soon as a handler's wait ends" do
-    %{client: client, owner: owner} = pair = expecting_heartbeats()
+    %{client: client, owner: owner} = pair = expecting_heartbeats(1500)
     blocked(pair, chunks(1..3), 2)
-    Process.sleep(400)
+    Process.sleep(1600)
     refute_received {:heartbeat_timeout, _, _}
     TestTransport.post(owner, {:resume, @files})
-    assert_receive {:heartbeat_timeout, _, _}, 200
+    # Sooner than another receive timeout
+    assert_receive {:heartbeat_timeout, _, _}, 1200
     assert reason(client) == :heartbeat_timeout
   end
 
