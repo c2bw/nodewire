@@ -11,8 +11,8 @@ defmodule NodeWire.Config do
     :initial,
     :ready,
     :transport,
-    :tls,
-    :socket_flags,
+    :transport_module,
+    :transport_opts,
     :limits,
     :heartbeat,
     :required,
@@ -23,6 +23,8 @@ defmodule NodeWire.Config do
     :tcp_user_timeout,
     :reconnect
   ]
+
+  @type t :: %__MODULE__{}
 
   @options [
     :name,
@@ -84,19 +86,8 @@ defmodule NodeWire.Config do
     unless reachable?(states, [initial], ready, []),
       do: raise(ArgumentError, "ready phase unreachable")
 
-    {:tls, transport} = Keyword.fetch!(opts, :transport)
+    {transport_module, transport} = NodeWire.Transport.resolve!(Keyword.fetch!(opts, :transport))
     check_keys!(transport, [:host, :port, :options], "transport options")
-
-    # Erlang socket options may be bare atoms such as :inet6, which Keyword rejects.
-    {tls, socket_flags} =
-      transport
-      |> Keyword.get(:options, [])
-      |> Enum.split_with(&match?({key, _} when is_atom(key), &1))
-
-    tls = if role == :client, do: Keyword.put_new(tls, :verify, :verify_peer), else: tls
-
-    if role == :client and Keyword.fetch!(tls, :verify) not in [:verify_peer, :verify_none],
-      do: raise(ArgumentError, "client TLS verify must be :verify_peer or :verify_none")
 
     overrides = Keyword.get(opts, :limits, [])
     packet_bytes = Keyword.get(overrides, :max_packet_bytes, 16_777_216)
@@ -173,7 +164,7 @@ defmodule NodeWire.Config do
     unless is_nil(tcp_user_timeout) or (is_integer(tcp_user_timeout) and tcp_user_timeout > 0),
       do: raise(ArgumentError, "invalid timer configuration")
 
-    %__MODULE__{
+    config = %__MODULE__{
       opts: opts,
       role: role,
       protocols: protocols,
@@ -183,8 +174,7 @@ defmodule NodeWire.Config do
       initial: initial,
       ready: ready,
       transport: transport,
-      tls: tls,
-      socket_flags: socket_flags,
+      transport_module: transport_module,
       limits: limits,
       heartbeat: hb,
       required: required,
@@ -195,6 +185,8 @@ defmodule NodeWire.Config do
       tcp_user_timeout: tcp_user_timeout,
       reconnect: reconnect
     }
+
+    %{config | transport_opts: transport_module.validate!(transport, config)}
   end
 
   defp check_options!(opts, role) do
@@ -244,41 +236,16 @@ defmodule NodeWire.Config do
   end
 
   # The name used in snapshots and telemetry.
-  def endpoint(c) do
+  defp endpoint(c) do
     name = Keyword.get(c.opts, :name)
     if is_atom(name), do: name, else: :unnamed
   end
 
-  def socket_options(c, stage) do
-    max =
-      if stage == :handshake,
-        do: c.limits[:max_handshake_packet_bytes],
-        else: c.limits[:max_packet_bytes]
-
-    c.tls
-    |> Keyword.drop([:active, :packet, :mode, :packet_size])
-    # Otherwise a small message can wait 40 ms for the peer to acknowledge the last one.
-    |> Keyword.put_new(:nodelay, true)
-    |> Keyword.merge(
-      mode: :binary,
-      active: false,
-      packet: 4,
-      packet_size: max,
-      send_timeout: c.send_timeout,
-      send_timeout_close: true
-    )
-  end
-
-  # Bare flags and raw options are not keyword pairs: append them after any Keyword
-  # operations on socket_options/2.
-  def extra_socket_options(c), do: c.socket_flags ++ tcp_user_timeout_option(c)
-
-  # TCP_USER_TIMEOUT. The option numbers are Linux's, so other systems are skipped.
-  defp tcp_user_timeout_option(%{role: :server}), do: []
-
-  defp tcp_user_timeout_option(%{tcp_user_timeout: ms}) do
-    if ms && :os.type() == {:unix, :linux},
-      do: [{:raw, 6, 18, <<ms::native-32>>}],
-      else: []
-  end
+  # The parts of a snapshot known before connecting.
+  def conn(c),
+    do: %NodeWire.Conn{
+      role: c.role,
+      endpoint: endpoint(c),
+      transport: NodeWire.Transport.name(c.transport_module)
+    }
 end

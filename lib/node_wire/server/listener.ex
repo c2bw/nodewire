@@ -3,51 +3,18 @@ defmodule NodeWire.Server.Listener do
   use GenServer
   require Logger
 
-  # Resource exhaustion and per-connection network errors reported by accept.
-  # The listening socket is still usable, so existing connections must survive.
-  @transient_accept_errors [
-    :emfile,
-    :enfile,
-    :enobufs,
-    :enomem,
-    :system_limit,
-    :econnaborted,
-    :eproto,
-    :enetdown,
-    :enetunreach,
-    :ehostdown,
-    :ehostunreach
-  ]
   @accept_retry_ms 100
 
   def start_link(arg), do: GenServer.start_link(__MODULE__, arg)
 
   def init({server, c}) do
-    result =
-      try do
-        :ssl.listen(
-          Keyword.fetch!(c.transport, :port),
-          NodeWire.Config.socket_options(c, :handshake)
-          |> Keyword.put(:reuseaddr, true)
-          # Erlang's default of 5 drops connections when many clients arrive together.
-          |> Keyword.put_new(:backlog, 1024)
-          |> Kernel.++(NodeWire.Config.extra_socket_options(c))
-        )
-      rescue
-        _ -> {:error, :tls_configuration_failed}
-      end
+    case c.transport_module.listen(c) do
+      {:ok, listener} ->
+        s = %{server: server, c: c, listener: listener, port: c.transport_module.port(listener)}
+        {:ok, s, {:continue, :accept}}
 
-    case result do
-      {:ok, socket} ->
-        {:ok, {_, port}} = :ssl.sockname(socket)
-        {:ok, %{server: server, c: c, socket: socket, port: port}, {:continue, :accept}}
-
-      # Socket errors, such as a port already in use or not permitted.
-      {:error, reason} when is_atom(reason) ->
+      {:error, reason} ->
         {:stop, reason}
-
-      _ ->
-        {:stop, :tls_configuration_failed}
     end
   end
 
@@ -60,45 +27,51 @@ defmodule NodeWire.Server.Listener do
   end
 
   def handle_call(:port, _, s), do: {:reply, s.port, s}
-  def terminate(_, s), do: :ssl.close(s.socket)
+  def terminate(_, s), do: s.c.transport_module.close_listener(s.listener)
 
   # `last_error` limits logging to once per run of identical failures.
   defp accept(s, last_error) do
-    case :ssl.transport_accept(s.socket) do
-      {:ok, socket} ->
+    transport = s.c.transport_module
+
+    case transport.accept(s.listener) do
+      {:ok, pending} ->
         tasks = NodeWire.Server.child(s.server, Task.Supervisor)
 
         case Task.Supervisor.start_child(tasks, fn ->
                receive do
-                 {:socket, sock} -> bootstrap(sock, s)
+                 {:pending, pending} -> bootstrap(pending, s)
                end
              end) do
           {:ok, pid} ->
-            case :ssl.controlling_process(socket, pid) do
+            case transport.controlling_process(pending, pid) do
               :ok ->
-                send(pid, {:socket, socket})
+                send(pid, {:pending, pending})
 
               _ ->
-                :ssl.close(socket, 0)
+                transport.discard(pending)
                 Process.exit(pid, :kill)
             end
 
           _ ->
             refused(s, :max_handshakes)
-            discard(socket)
+            transport.discard(pending)
         end
 
         accept(s, nil)
 
-      {:error, :closed} ->
-        :ok
-
-      {:error, reason} when reason in @transient_accept_errors ->
+      {:retry, reason} ->
         if reason != last_error,
           do: Logger.warning("nodewire cannot accept connections, retrying: #{reason}")
 
         Process.sleep(@accept_retry_ms)
         accept(s, reason)
+
+      {:refused, reason} ->
+        refused(s, reason)
+        accept(s, nil)
+
+      {:error, :closed} ->
+        :ok
 
       _ ->
         exit(:accept_failed)
@@ -106,67 +79,56 @@ defmodule NodeWire.Server.Listener do
   end
 
   # Connections that end before a session exists would otherwise leave no trace.
-  defp refused(s, reason) do
-    conn = %NodeWire.Conn{role: :server, endpoint: NodeWire.Config.endpoint(s.c)}
-    NodeWire.Events.emit(:connection_refused, conn, reason)
+  defp refused(s, reason),
+    do: NodeWire.Events.emit(:connection_refused, NodeWire.Config.conn(s.c), reason)
+
+  defp bootstrap(pending, s) do
+    case handshake(pending, s) do
+      {:ok, link} -> start_session(link, s)
+      :failed -> s.c.transport_module.close(pending, nil, 0)
+      :crashed -> s.c.transport_module.discard(pending)
+    end
   end
 
-  # Closing an unstarted TLS state machine may postpone the close call. Changing
-  # its controlling process to a short-lived owner makes ownership death terminal.
-  # The acceptor waits for this one closer; rejection never creates an unbounded pool.
-  defp discard(socket) do
-    {pid, ref} =
-      spawn_monitor(fn ->
-        receive do
-          :close -> :ok
+  # Reports a failure before the close, which may wait for the peer.
+  defp handshake(pending, s) do
+    with {:error, reason} <- s.c.transport_module.handshake(pending, s.c) do
+      refused(s, reason)
+      :failed
+    end
+  catch
+    _, _ -> :crashed
+  end
+
+  defp start_session(link, s) do
+    transport = s.c.transport_module
+    registry = NodeWire.Server.child(s.server, NodeWire.Server.Registry)
+    supervisor = NodeWire.Server.child(s.server, DynamicSupervisor)
+
+    case DynamicSupervisor.start_child(supervisor, {NodeWire.Session, {s.c, registry, nil}}) do
+      {:ok, pid} ->
+        case transport.controlling_process(link, pid) do
+          :ok ->
+            try do
+              GenServer.call(pid, {:bootstrap, link}, s.c.handshake_timeout)
+            catch
+              :exit, _ -> Process.exit(pid, :kill)
+            end
+
+          _ ->
+            Process.exit(pid, :kill)
+            transport.close(link, nil, 0)
         end
-      end)
 
-    :ssl.controlling_process(socket, pid)
-    send(pid, :close)
+      {:error, :max_children} ->
+        refused(s, :max_connections)
+        reject = NodeWire.Control.encode(:reject, %{"code" => "server_busy"})
+        transport.close(link, reject, 1_000)
 
-    receive do
-      {:DOWN, ^ref, :process, ^pid, _} -> :ok
+      _ ->
+        transport.close(link, nil, 0)
     end
-  end
-
-  defp bootstrap(socket, s) do
-    try do
-      case :ssl.handshake(socket, s.c.tls_timeout) do
-        {:ok, socket} ->
-          registry = NodeWire.Server.child(s.server, NodeWire.Server.Registry)
-          supervisor = NodeWire.Server.child(s.server, DynamicSupervisor)
-
-          case DynamicSupervisor.start_child(supervisor, {NodeWire.Session, {s.c, registry, nil}}) do
-            {:ok, pid} ->
-              case :ssl.controlling_process(socket, pid) do
-                :ok ->
-                  try do
-                    GenServer.call(pid, {:bootstrap, socket}, s.c.handshake_timeout)
-                  catch
-                    :exit, _ -> Process.exit(pid, :kill)
-                  end
-
-                _ ->
-                  Process.exit(pid, :kill)
-                  :ssl.close(socket, 0)
-              end
-
-            {:error, :max_children} ->
-              refused(s, :max_connections)
-              :ssl.send(socket, NodeWire.Control.encode(:reject, %{"code" => "server_busy"}))
-              :ssl.close(socket, 0)
-
-            _ ->
-              :ssl.close(socket, 0)
-          end
-
-        _ ->
-          refused(s, :tls_handshake_failed)
-          :ssl.close(socket, 0)
-      end
-    catch
-      _, _ -> :ssl.close(socket, 0)
-    end
+  catch
+    _, _ -> s.c.transport_module.close(link, nil, 0)
   end
 end

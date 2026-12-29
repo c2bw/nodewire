@@ -9,6 +9,7 @@ defmodule NodeWire.Events do
         server: conn.endpoint,
         protocol_id: if(conn.protocol, do: conn.protocol.protocol_id(), else: nil),
         role: conn.role,
+        transport: conn.transport,
         phase: conn.phase,
         protocol_version: conn.protocol_version,
         reason: reason

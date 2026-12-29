@@ -138,7 +138,7 @@ defmodule NodeWire.LoopbackTLSTest do
       )
 
     config = NodeWire.Config.build(options, :client)
-    assert NodeWire.Config.socket_options(config, :handshake)[:verify] == :verify_peer
+    assert NodeWire.Transport.TLS.socket_options(config, :handshake)[:verify] == :verify_peer
 
     client = start_supervised!({Client, options})
     assert_receive {:nodewire, :ready, _server_conn, nil}, 2000

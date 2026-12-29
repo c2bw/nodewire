@@ -24,6 +24,14 @@ defmodule NodeWire.OptionsTest do
     end
   end
 
+  test "an unknown transport is rejected" do
+    for role <- [:client, :server] do
+      assert_raise ArgumentError, "unknown transport", fn ->
+        build(role, transport: {:carrier_pigeon, []})
+      end
+    end
+  end
+
   test "options for the other endpoint are rejected" do
     assert_raise ArgumentError, "options not supported on a client: [:lifecycle_observer]", fn ->
       build(:client, lifecycle_observer: self())
