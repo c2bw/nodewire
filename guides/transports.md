@@ -252,10 +252,11 @@ send to it.
   `:ok`. On TLS the operating system still delivers them. On QUIC they get up to a second
   if you use a `{:close, reason}` action or `NodeWire.Server.disconnect/3`, if a callback
   returns `{:stop, reason, state}`, or if a supervisor stops the client. They get no time
-  if you stop the server, call `NodeWire.Client.disconnect/1` or
-  `NodeWire.Client.reconnect/1`, or kill a process, nor after an error. When the whole
-  system stops, it may not wait for a client's second either. So finish with a `:close`
-  action or `NodeWire.Server.disconnect/3`, and stop the rest after that.
+  if you stop the server, call `NodeWire.Client.disconnect/1`,
+  `NodeWire.Client.reconnect/1` or `GenServer.stop/1` on a client, or kill a process, nor
+  after an error. When the whole system stops, it may not wait for a client's second
+  either. So finish with a `:close` action or `NodeWire.Server.disconnect/3`, and stop the
+  rest after that.
 - If `quicx` loses a server's socket, the server's processes are restarted, which closes
   its connections. With `port: 0` it then has a new port, so call
   `NodeWire.Server.port/1` again.
