@@ -71,7 +71,12 @@ defmodule NodeWire.Handler do
   @callback authenticate(credentials(), NodeWire.Conn.t(), state()) ::
               {:ok, String.t(), state()} | {:error, term(), state()}
 
-  @doc "Runs after ACCEPT, before active application reads; return actions to begin initialization."
+  @doc """
+  Runs after ACCEPT, before active application reads; return actions to begin initialization.
+
+  On servers, this callback and its sends must finish within the handshake timeout, or the
+  connection is killed without `handle_disconnect/3`.
+  """
   @callback handle_negotiated(NodeWire.Conn.t(), state()) :: result()
 
   @doc """
