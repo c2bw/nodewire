@@ -28,6 +28,8 @@ defmodule NodeWire.Session do
       lanes_allowed: false,
       # Unfinished sends by ref. `from` and `token` are nil for a handler's own sends.
       pending: %{},
+      # {messages, bytes} of a handler's own unfinished sends, by lane and as :total.
+      own: %{},
       # Transport events not handled yet. Empty between messages.
       events: [],
       # Callers whose sends closed the connection, with their errors.
@@ -202,8 +204,8 @@ defmodule NodeWire.Session do
     end
   end
 
-  # Blocks while a lane holds more of the handler's own sends than its limit, because
-  # they don't pass through admission. Frames wait for the callback to finish.
+  # Blocks while the handler's own sends exceed the lane's limits or the connection's,
+  # because they don't pass through admission. Frames wait for the callback to finish.
   defp drain(s, lane) do
     if overfull?(s, lane) do
       case Enum.split_while(s.events, &match?({:frame, _}, &1)) do
@@ -220,11 +222,31 @@ defmodule NodeWire.Session do
   end
 
   defp overfull?(s, lane) do
-    sizes = for {_, %{from: nil, lane: ^lane, bytes: bytes}} <- s.pending, do: bytes
-
-    length(sizes) > s.c.limits[:max_lane_pending_messages] or
-      Enum.sum(sizes) > s.c.limits[:max_lane_pending_bytes]
+    over?(s, :total, :max_pending_messages, :max_pending_bytes) or
+      over?(s, lane, :max_lane_pending_messages, :max_lane_pending_bytes)
   end
+
+  defp over?(s, key, max_messages, max_bytes) do
+    {messages, bytes} = Map.get(s.own, key, {0, 0})
+    messages > s.c.limits[max_messages] or bytes > s.c.limits[max_bytes]
+  end
+
+  # Adds (1) or removes (-1) a handler's own send.
+  defp count_own(s, %{from: nil, lane: lane, bytes: size}, n) do
+    own =
+      for key <- [:total, lane], reduce: s.own do
+        own ->
+          {messages, bytes} = Map.get(own, key, {0, 0})
+
+          if messages + n == 0,
+            do: Map.delete(own, key),
+            else: Map.put(own, key, {messages + n, bytes + n * size})
+      end
+
+    %{s | own: own}
+  end
+
+  defp count_own(s, _, _), do: s
 
   defp reserved_message?(message, _)
        when is_tuple(message) and tuple_size(message) > 0 and
@@ -547,7 +569,7 @@ defmodule NodeWire.Session do
   end
 
   # {:ok, s} when written, {:pending, s} when settle/3 will run later. Without a caller,
-  # also waits for a lane that is over its limit.
+  # also waits while its limits are exceeded.
   defp outgoing(s, message, opts, caller \\ {nil, nil})
 
   defp outgoing(s, {name, payload}, opts, {from, token}) do
@@ -592,6 +614,7 @@ defmodule NodeWire.Session do
 
           {result, link} = s.c.transport_module.send_message(s.link, lane, ref, frame)
           s = %{s | link: link, pending: Map.put(s.pending, ref, send)}
+          s = count_own(s, send, 1)
 
           case result do
             :ok -> settle(s, ref, :sent)
@@ -627,8 +650,11 @@ defmodule NodeWire.Session do
   # Finishes a send: {:ok, s}, or {:fatal, reason, s} if the connection must close.
   defp settle(s, ref, result) do
     case Map.pop(s.pending, ref) do
-      {nil, _} -> {:ok, s}
-      {send, pending} -> settle_send(%{s | pending: pending}, send, result)
+      {nil, _} ->
+        {:ok, s}
+
+      {send, pending} ->
+        %{s | pending: pending} |> count_own(send, -1) |> settle_send(send, result)
     end
   end
 

@@ -28,6 +28,12 @@ defmodule NodeWire.PendingSendHandler do
 
   def handle_info({:actions, actions}, _, s), do: {:noreply, s, actions}
 
+  # One message for each key.
+  def handle_info({:chunks, keys, bytes}, _, s) do
+    payload = String.duplicate("x", bytes)
+    {:noreply, s, for(key <- keys, do: {:send, {:chunk, payload}, key: key})}
+  end
+
   def handle_info(message, _, s) do
     send(s.test, {:info, message})
     {:noreply, s}
@@ -303,6 +309,85 @@ defmodule NodeWire.PendingSendTest do
     assert TestTransport.queued(owner, @files) == 2
     TestTransport.resume(owner, @files)
     for _ <- 1..3, do: assert_receive({:got, :server, {:chunk, ^payload}}, 1000)
+  end
+
+  test "a handler using many keys stops at the connection's totals" do
+    for limits <- [[max_pending_messages: 3], [max_pending_bytes: 3500]] do
+      %{owner: owner, client_conn: conn} = pair = pair(limits: limits)
+      lanes = for key <- 1..6, do: {:files, {:key, key}}
+      for lane <- [@files | lanes], do: TestTransport.stall(owner, lane)
+      sent = fn -> Enum.sum_by(lanes, &TestTransport.queued(owner, &1)) end
+
+      # A caller's send only counts in admission.
+      task = stalled_send(pair, {:chunk, 0})
+      :ok = Connection.notify(conn, {:chunks, 1..6, 1000})
+      notify = Task.async(fn -> Connection.notify(conn, :later) end)
+      eventually(fn -> sent.() == 4 end)
+      refute_receive {:info, :later}, 100
+      assert sent.() == 4
+
+      # Any lane makes room, and one that was used last is no different.
+      for key <- [2, 4] do
+        TestTransport.resume(owner, {:files, {:key, key}})
+        assert_receive {:got, :server, {:chunk, _}}, 1000
+        eventually(fn -> sent.() == 4 end)
+      end
+
+      refute_receive {:info, :later}, 100
+      TestTransport.resume(owner, {:files, {:key, 6}})
+      assert_receive {:info, :later}, 1000
+      assert Task.await(notify) == :ok
+
+      TestTransport.resume(owner, @files)
+      assert Task.await(task) == :ok
+      stop_supervised!(Client)
+      stop_supervised!(Server)
+    end
+  end
+
+  test "a handler using many keys is held on QUIC until the stalled connection closes" do
+    attach(:send_attempted)
+
+    for {limits, bytes} <- [
+          {[max_pending_messages: 4], 10},
+          {[max_pending_bytes: 4_000_000], 1_000_000}
+        ] do
+      extra = [limits: limits, send_timeout_ms: 500]
+      files = [certfile: "test/fixtures/server.pem", keyfile: "test/fixtures/server.key"]
+      transport = {:quic, [port: 0, options: files]}
+      server_opts = opts(0, [transport: transport] ++ extra)
+      server = start_supervised!({Server, TestTLS.server_opts(self(), server_opts)})
+
+      {proxy, port} = NodeWire.TestUdpProxy.start(Server.port(server))
+      options = [cacertfile: "test/fixtures/ca.pem"]
+      transport = {:quic, [host: "localhost", port: port, options: options]}
+      client_opts = opts(port, [transport: transport] ++ extra)
+      client = start_supervised!({Client, TestTLS.client_opts(self(), port, client_opts)})
+      conn = eventually(fn -> Client.status(client).connection end)
+
+      :ok = NodeWire.TestUdpProxy.block(proxy)
+      attempts()
+      started = System.monotonic_time(:millisecond)
+      :ok = Connection.notify(conn, {:chunks, 1..48, bytes})
+      later = Task.async(fn -> Connection.notify(conn, :later) end)
+
+      assert reason(client) == :transport_closed
+      assert System.monotonic_time(:millisecond) - started >= 450
+      # Lanes that quicx took the data of, and then no more than the total allows.
+      assert attempts() in 5..30
+      refute_received {:info, :later}
+      Task.await(later)
+      stop_supervised!(Client)
+      stop_supervised!(Server)
+    end
+  end
+
+  defp attempts(count \\ 0) do
+    receive do
+      {:send_attempted, _, %{role: :client}} -> attempts(count + 1)
+    after
+      0 -> count
+    end
   end
 
   test "only the full lane's own handler sends are waited for" do
