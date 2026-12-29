@@ -19,7 +19,6 @@ defmodule NodeWire.Transport.QUIC.Options do
   @stream_windows 1024..67_108_864
   @max_connection_window 268_435_456
   @max_pending_handshakes 65_536
-  @max_lanes 32_766
 
   # Takes the transport options, and returns all of those for Quicx.listen/2 or
   # Quicx.connect/3. Errors never contain values, which may be secret.
@@ -42,9 +41,6 @@ defmodule NodeWire.Transport.QUIC.Options do
     check_tls_style!(opts, c.role)
 
     max_lanes = c.limits[:max_lanes]
-
-    if max_lanes > @max_lanes,
-      do: raise(ArgumentError, "QUIC allows at most #{@max_lanes} :max_lanes")
 
     opts
     |> put_windows(max_lanes)

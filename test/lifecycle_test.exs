@@ -40,6 +40,20 @@ defmodule NodeWire.LifecycleTest do
     refute_receive {:bundle, _}, 100
   end
 
+  test "stopping a server logs nothing" do
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        for _ <- 1..10 do
+          client(server())
+          assert_receive {:nodewire, :ready, _, nil}, 2000
+          stop_supervised!(Server)
+          stop_supervised!(Client)
+        end
+      end)
+
+    assert log == ""
+  end
+
   test "registry restart replaces listener and all affected owners" do
     server = server()
     client(server)

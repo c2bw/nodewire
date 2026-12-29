@@ -7,6 +7,7 @@ defmodule NodeWire.QuicLifecycleHandler do
   def validate_message(_, payload, _, _), do: {:ok, payload}
 
   def handle_message(message, conn, s) do
+    if s[:slow_ms], do: Process.sleep(s.slow_ms)
     send(s.test, {:got, conn.role, message})
     {:noreply, s}
   end
@@ -128,6 +129,26 @@ defmodule NodeWire.QuicLifecycleTest do
     assert Client.status(client).reason == :authentication_failed
   end
 
+  test "messages that have arrived are handled after the peer has gone" do
+    server = server()
+    client = client(Server.port(server), handler_args: %{test: self(), slow_ms: 100})
+    assert_receive {:nodewire, :ready, conn, nil}, 2000
+
+    # Handling these takes longer than the server waits.
+    sends = for n <- 1..20, do: {:send, {:job, n}}
+    :ok = Connection.notify(conn, {:actions, sends ++ [{:close, :normal}]})
+    assert_receive {:nodewire, :disconnected, _, :normal}, 1000
+
+    # A send that can't be written any more is still answered.
+    Process.sleep(1300)
+    late = Task.async(fn -> Client.send(client, {:job, :late}) end)
+
+    for n <- 1..20, do: assert_receive({:got, :client, {:job, ^n}}, 1000)
+    eventually(fn -> Client.status(client).reason != nil end)
+    assert Client.status(client).reason == :normal
+    assert {:error, _} = Task.await(late, 1000)
+  end
+
   test "messages sent before a graceful close arrive" do
     server = server()
     client = client(Server.port(server))
@@ -213,6 +234,57 @@ defmodule NodeWire.QuicLifecycleTest do
     Quicx.finish(lane)
     refute_receive {:got, _, _}, 100
     assert Server.connections(server) == []
+  end
+
+  test "a slow link doesn't fail a large message" do
+    # 40 KB/s and the default time limit of 5 s, with everything eight times as fast
+    link = [bytes_per_second: 320_000, queue_bytes: 32_768]
+    {_, port} = TestUdpProxy.start(Server.port(server()), link)
+    client = client(port, send_timeout_ms: 625)
+    eventually(fn -> Client.status(client).connection != nil end)
+
+    message = {:job, :binary.copy("a", 2_500_000)}
+    assert Client.send(client, message, timeout_ms: 20_000) == :ok
+    assert_receive {:got, :server, ^message}, 10_000
+  end
+
+  test "a lane that others hold up doesn't fail" do
+    # Windows this small don't overflow the proxy's queue. Recovering from that can take
+    # longer than the time limit.
+    server = server([], 0, stream_window: 60_000)
+    {_, port} = TestUdpProxy.start(Server.port(server), bytes_per_second: 500_000)
+    client = client(port, send_timeout_ms: 500, limits: [max_pending_bytes: 100_000_000])
+    eventually(fn -> Client.status(client).connection != nil end)
+
+    # The default lane goes first, for about two seconds.
+    data = :binary.copy("a", 500_000)
+    sends = [{{:job, data <> data}, []} | for(n <- 1..3, do: {{:chunk, data}, [key: n]})]
+
+    results =
+      sends
+      |> Enum.map(fn {message, opts} ->
+        Task.async(fn -> Client.send(client, message, [timeout_ms: 20_000] ++ opts) end)
+      end)
+      |> Task.await_many(20_000)
+
+    assert results == [:ok, :ok, :ok, :ok]
+  end
+
+  test "a server replaces a listener that quicx has lost" do
+    server = server()
+    port = Server.port(server)
+    listener = Process.monitor(Server.child(server, Server.Listener))
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      :ok = Application.stop(:quicx)
+      :ok = Application.start(:quicx)
+      assert_receive {:DOWN, ^listener, :process, _, _}, 1000
+      eventually(fn -> is_pid(Server.child(server, Server.Listener)) end)
+    end)
+
+    refute Server.port(server) == port
+    client(Server.port(server))
+    assert_receive {:nodewire, :ready, _, nil}, 2000
   end
 
   test "a quiet connection stays open" do

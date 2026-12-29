@@ -19,15 +19,18 @@ if Code.ensure_loaded?(Quicx) do
     @local_errors [:busy, :internal, :invalid_handle, :invalid_options, :not_owner]
 
     # A closed listener's port stays bound until its connections have drained, which takes a
-    # few round trips. A supervisor restarting a server would otherwise give up.
-    @bind_wait_ms 2_000
-    @bind_retry_ms 20
+    # few round trips. While quicx itself restarts, it reports :closed. A supervisor restarting
+    # a server would otherwise give up.
+    @listen_wait_ms 2_000
+    @listen_retry_ms 20
     @accept_wait_ms 5_000
     @control_priority 2
     # Other lanes have quicx's default, 0.
     @default_lane_priority 1
 
     @piece_bytes 262_144
+    # How often a write reports its progress within send_timeout
+    @write_slices 10
     @idle_lane_ms 1_000
     @open_retry_ms 10
 
@@ -56,9 +59,19 @@ if Code.ensure_loaded?(Quicx) do
       streams: %{},
       # Lanes that no stream could be opened for yet, with their other commands in order
       unopened: %{},
-      # Reply reference of each write => {target, ref of the message, bytes left to write}
+      # nil | :closed | :failed. Once the connection is closed, quicx still returns what has
+      # arrived. After another failure, lanes may never end, so nothing more is waited for.
+      lost: nil,
+      # Refs of messages that couldn't be written since
+      unsent: [],
+      # Stream ids with a read under way, and whether we may still be given streams
+      reads: MapSet.new(),
+      accepting: false,
+      # Reply reference of each write => see write/3
       writes: %{},
-      # When a write or DONE last arrived
+      # Bytes that quicx has accepted on all lanes
+      accepted: 0,
+      # When those last grew, or a DONE arrived
       progressed: 0,
       # The latest frame from the control stream that the session doesn't have yet. These are
       # heartbeats, so one stands for any before it.
@@ -78,19 +91,19 @@ if Code.ensure_loaded?(Quicx) do
     defdelegate validate!(opts, c), to: Options
 
     @impl true
-    def listen(c), do: listen(c, deadline(@bind_wait_ms))
+    def listen(c), do: listen(c, deadline(@listen_wait_ms))
 
     defp listen(c, deadline) do
       case Quicx.listen(Keyword.fetch!(c.transport, :port), c.transport_opts) do
         {:ok, listener} ->
           {:ok, listener}
 
-        {:error, :bind} ->
+        {:error, reason} when reason in [:bind, :closed] ->
           if remaining(deadline) > 0 do
-            Process.sleep(@bind_retry_ms)
+            Process.sleep(@listen_retry_ms)
             listen(c, deadline)
           else
-            {:error, :bind}
+            {:error, reason}
           end
 
         {:error, reason} when is_atom(reason) ->
@@ -177,6 +190,8 @@ if Code.ensure_loaded?(Quicx) do
           {:ok, conn}
         else
           true -> {:error, :invalid_handshake, conn}
+          # There may be messages left to deliver first.
+          {:error, _} when conn.outbound != nil -> {:ok, conn |> lost() |> wake()}
           {:error, reason} -> {:error, error(reason), conn}
         end
       end
@@ -325,7 +340,10 @@ if Code.ensure_loaded?(Quicx) do
 
       %{
         conn
-        | outbound: Outbound.new(conn.peer_lanes),
+        | accepting: true,
+          # Our send window has room for this many of our own unread lanes, and then for the
+          # control stream. A peer with a larger :stream_window can still fill it.
+          outbound: Outbound.new(min(conn.peer_lanes, conn.limits[:max_lanes])),
           inbound:
             Inbound.new(
               conn.limits[:max_lanes],
@@ -359,7 +377,7 @@ if Code.ensure_loaded?(Quicx) do
     def handle_message(message, conn) do
       case handle(message, conn) do
         :unknown -> :unknown
-        conn -> conn |> deliver_heartbeat() |> deliver() |> take_events()
+        conn -> conn |> deliver_heartbeat() |> deliver() |> report_loss() |> take_events()
       end
     end
 
@@ -385,16 +403,20 @@ if Code.ensure_loaded?(Quicx) do
           |> check(Quicx.setopts(quic, active_streams: :once))
           |> receiving(Inbound.opened(conn.inbound, stream.id))
 
+        :streams_passive ->
+          conn
+
         # The control stream is the only bidirectional one.
         {:stream, _} ->
           closed(conn, :invalid_frame)
 
         {:closed, _} ->
-          closed(conn)
+          lost(conn)
 
-        # The end of accepting streams. {:closed, _} follows if the connection is gone.
-        _ ->
-          conn
+        # No more streams. The connection can go on without them.
+        {:error, _} ->
+          conn = %{conn | accepting: false}
+          if gone?(conn), do: lost(conn), else: conn
       end
     end
 
@@ -402,7 +424,7 @@ if Code.ensure_loaded?(Quicx) do
       case event do
         {:data, data} -> control(%{conn | buffer: conn.buffer <> data})
         :passive -> conn
-        _ -> closed(conn)
+        _ -> lost(conn)
       end
     end
 
@@ -416,16 +438,24 @@ if Code.ensure_loaded?(Quicx) do
 
     defp handle(_, _), do: :unknown
 
-    defp lane(conn, id, {:data, data}),
-      do: receiving(conn, Inbound.data(conn.inbound, id, data))
-
-    defp lane(conn, id, :finished) do
-      %{conn | streams: Map.delete(conn.streams, id)}
-      |> receiving(Inbound.finished(conn.inbound, id))
-    end
-
     defp lane(conn, _, :passive), do: conn
-    defp lane(conn, _, _), do: closed(conn)
+
+    defp lane(conn, id, event) do
+      conn = %{conn | reads: MapSet.delete(conn.reads, id)}
+
+      case event do
+        {:data, data} ->
+          receiving(conn, Inbound.data(conn.inbound, id, data))
+
+        :finished ->
+          %{conn | streams: Map.delete(conn.streams, id)}
+          |> receiving(Inbound.finished(conn.inbound, id))
+
+        # Reset, or lost with the connection
+        _ ->
+          lost(conn)
+      end
+    end
 
     defp control(conn) do
       case next_record(conn, [:frame, :done], conn.limits[:max_control_packet_bytes]) do
@@ -458,7 +488,13 @@ if Code.ensure_loaded?(Quicx) do
     defp receiving(conn, {commands, inbound}) do
       Enum.reduce(commands, %{conn | inbound: inbound}, fn
         {:read, id}, conn ->
-          check(conn, Quicx.setopts(conn.streams[id], active: :once))
+          case Quicx.setopts(conn.streams[id], active: :once) do
+            :ok -> %{conn | reads: MapSet.put(conn.reads, id)}
+            {:error, _} -> lost(conn)
+          end
+
+        {:done, _}, %{lost: lost} = conn when lost != nil ->
+          conn
 
         {:done, number}, conn ->
           check(conn, Quicx.send(conn.control, Record.encode(:done, number), conn.send_timeout))
@@ -467,6 +503,10 @@ if Code.ensure_loaded?(Quicx) do
 
     defp sending(conn, {commands, outbound}),
       do: Enum.reduce(commands, %{conn | outbound: outbound}, &run/2)
+
+    # Nothing can be written any more.
+    defp run({:write, _, ref, _}, %{lost: lost} = conn) when lost != nil, do: unsent(conn, ref)
+    defp run(_, %{lost: lost} = conn) when lost != nil, do: conn
 
     defp run({:open, number}, conn), do: open(conn, number)
 
@@ -485,7 +525,7 @@ if Code.ensure_loaded?(Quicx) do
         %{lanes: %{^target => stream}} ->
           case command do
             {:write, _, ref, data} ->
-              write(conn, stream, {target, ref, IO.iodata_to_binary(data)})
+              write(conn, stream, %{target: target, ref: ref, data: IO.iodata_to_binary(data)})
 
             {:finish, _} ->
               check(conn, Quicx.finish(stream))
@@ -515,11 +555,13 @@ if Code.ensure_loaded?(Quicx) do
           put_in(conn.unopened[target], [])
 
         {:error, _} ->
-          closed(conn)
+          lost(conn)
       end
     end
 
     # Stops at the first lane that still can't be opened, as each attempt takes a while.
+    defp retry_open(%{lost: lost} = conn) when lost != nil, do: conn
+
     defp retry_open(conn) do
       unopened = conn.unopened
       target = unopened |> Map.keys() |> Enum.min()
@@ -533,28 +575,86 @@ if Code.ensure_loaded?(Quicx) do
       end
     end
 
-    defp write(conn, stream, {target, ref, data}) do
-      {piece, rest} = :erlang.split_binary(data, min(byte_size(data), @piece_bytes))
+    # Hands over the next piece. The time limit is for all lanes together, as a slow link or
+    # another lane can hold this one up for long. So quicx gets a short limit, after which
+    # written/3 decides whether to go on.
+    defp write(conn, stream, %{data: data} = write, idle \\ 0) do
+      size = min(byte_size(data), @piece_bytes)
 
-      case Quicx.send_async(stream, piece, timeout: conn.send_timeout) do
-        {:ok, reply} -> put_in(conn.writes[reply], {target, ref, rest})
-        {:error, _} -> write_failed(conn, ref)
+      case Quicx.send_async(stream, binary_part(data, 0, size), timeout: slice(conn)) do
+        {:ok, reply} ->
+          # `idle` counts the attempts in a row in which no lane got anything accepted.
+          write = Map.merge(write, %{size: size, idle: idle, before: conn.accepted})
+          put_in(conn.writes[reply], write)
+
+        {:error, _} ->
+          conn |> unsent(write.ref) |> lost()
       end
     end
 
-    defp written(conn, {target, ref, ""}, :ok) do
-      conn = progressed(conn)
-      conn = if ref, do: event(conn, {:sent, ref}), else: conn
-      sending(conn, Outbound.written(conn.outbound, target))
+    defp slice(conn), do: max(div(conn.send_timeout, @write_slices), 1)
+
+    defp written(conn, %{target: target, ref: ref, data: data} = write, result) do
+      accepted =
+        case result do
+          :ok -> write.size
+          {:error, {:partial, bytes, _}} -> bytes
+          {:error, _} -> 0
+        end
+
+      conn = accepted(conn, accepted)
+      write = %{write | data: binary_part(data, accepted, byte_size(data) - accepted)}
+      idle = if conn.accepted == write.before, do: write.idle + 1, else: 0
+
+      cond do
+        write.data == "" ->
+          conn = if ref, do: event(conn, {:sent, ref}), else: conn
+          sending(conn, Outbound.written(conn.outbound, target))
+
+        conn.lost || gone?(conn) ||
+            (result not in [:ok, {:error, :timeout}] and
+               not match?({:error, {:partial, _, :timeout}}, result)) ->
+          conn |> unsent(ref) |> lost()
+
+        # One more than the limit, because other lanes report what they got accepted at the
+        # end of an attempt.
+        idle > @write_slices ->
+          if ref, do: event(conn, {:send_failed, ref}), else: closed(conn)
+
+        true ->
+          write(conn, conn.lanes[target], write, idle)
+      end
     end
 
-    defp written(conn, {target, _, _} = write, :ok),
-      do: conn |> progressed() |> write(conn.lanes[target], write)
+    defp accepted(conn, 0), do: conn
+    defp accepted(conn, bytes), do: progressed(%{conn | accepted: conn.accepted + bytes})
 
-    defp written(conn, {_, ref, _}, _), do: write_failed(conn, ref)
+    defp unsent(conn, nil), do: conn
+    defp unsent(conn, ref), do: %{conn | unsent: [ref | conn.unsent]}
 
-    defp write_failed(conn, nil), do: closed(conn)
-    defp write_failed(conn, ref), do: event(conn, {:send_failed, ref})
+    defp gone?(conn), do: Quicx.close_reason(conn.quic) != {:ok, nil}
+
+    # The session is told once it has every message that can still be delivered.
+    defp lost(%{lost: :closed} = conn), do: conn
+    defp lost(conn), do: %{conn | lost: if(gone?(conn), do: :closed, else: :failed)}
+
+    defp report_loss(%{lost: nil} = conn), do: conn
+
+    # A frame that was asked for and not found
+    defp report_loss(%{demand: true} = conn) do
+      if conn.lost == :failed or (not conn.accepting and Enum.empty?(conn.reads)),
+        do: give_up(%{conn | demand: false}),
+        else: conn
+    end
+
+    defp report_loss(conn), do: conn
+
+    defp give_up(conn) do
+      conn.unsent
+      |> Enum.reverse()
+      |> Enum.reduce(%{conn | unsent: []}, &event(&2, {:send_failed, &1}))
+      |> closed()
+    end
 
     # Heartbeats don't wait to be asked for.
     defp deliver_heartbeat(%{heartbeat: nil} = conn), do: conn
@@ -575,7 +675,7 @@ if Code.ensure_loaded?(Quicx) do
     defp deliver(conn), do: conn
 
     defp check(conn, :ok), do: conn
-    defp check(conn, {:error, _}), do: closed(conn)
+    defp check(conn, {:error, _}), do: lost(conn)
 
     defp closed(conn, reason \\ :transport_closed), do: event(conn, {:closed, reason})
     defp event(conn, event), do: %{conn | events: [event | conn.events]}
@@ -607,13 +707,14 @@ if Code.ensure_loaded?(Quicx) do
         {events, conn} = take_events(conn)
         {events, wake(conn)}
       else
-        case receive_own(conn, remaining(conn.progressed + conn.send_timeout)) do
-          nil ->
-            conn |> closed() |> take_events()
+        # As in written/3, progress may be reported one attempt late.
+        deadline = conn.progressed + conn.send_timeout + slice(conn)
+        message = if conn.lost, do: nil, else: receive_own(conn, remaining(deadline))
 
-          message ->
-            message |> handle(conn) |> deliver_one() |> await_settled()
-        end
+        if message,
+          do: message |> handle(conn) |> deliver_one() |> await_settled(),
+          # The handler holds up whatever else could be delivered.
+          else: conn |> give_up() |> take_events()
       end
     end
 
@@ -623,7 +724,9 @@ if Code.ensure_loaded?(Quicx) do
 
     defp deliver_one(conn), do: deliver(conn)
 
-    # All but the lanes' messages
+    # All but the lanes' messages. The time limit holds even if more are always queued.
+    defp receive_own(_, 0), do: nil
+
     defp receive_own(%{quic: quic, control: control, writes: writes}, timeout) do
       receive do
         {:quicx_reply, reply, _} = message when is_map_key(writes, reply) -> message
@@ -667,7 +770,7 @@ if Code.ensure_loaded?(Quicx) do
 
     defp await_peer(conn, deadline) do
       {events, conn} = take_events(conn)
-      failed = Enum.any?(events, fn {type, _} -> type in [:closed, :send_failed] end)
+      failed = conn.lost || Enum.any?(events, fn {type, _} -> type in [:closed, :send_failed] end)
       message = if failed, do: nil, else: receive_own(conn, remaining(deadline))
       if message, do: message |> handle(conn) |> await_peer(deadline)
     end

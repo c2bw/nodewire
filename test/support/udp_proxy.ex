@@ -3,9 +3,8 @@ defmodule NodeWire.TestUdpProxy do
   # Forwards UDP between any number of clients and one server, like a link with a limited
   # speed and a short queue in each direction.
 
-  # More than this waiting to be sent is dropped.
-  @queue_bytes 262_144
-
+  # Options: :bytes_per_second, :delay_ms, and :queue_bytes, beyond which packets waiting to
+  # be sent are dropped.
   def start(server_port, opts \\ []) do
     owner = self()
 
@@ -19,6 +18,7 @@ defmodule NodeWire.TestUdpProxy do
           server_port: server_port,
           # Microseconds per byte
           cost: cost(Keyword.get(opts, :bytes_per_second, :infinity)),
+          queue_bytes: Keyword.get(opts, :queue_bytes, 262_144),
           delay: Keyword.get(opts, :delay_ms, 0) * 1000,
           socket: socket,
           # Each client has its own socket towards the server.
@@ -95,7 +95,7 @@ defmodule NodeWire.TestUdpProxy do
     link = s.links[direction]
     start = max(link.free_at, now())
 
-    if (start - now()) * 1.0 > @queue_bytes * s.cost and s.cost > 0 do
+    if (start - now()) * 1.0 > s.queue_bytes * s.cost and s.cost > 0 do
       s
     else
       free_at = start + byte_size(data) * s.cost
