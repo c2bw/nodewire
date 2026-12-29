@@ -68,7 +68,7 @@ defmodule NodeWire.LifecycleTest do
     server = server(heartbeat: [send_interval_ms: nil, receive_timeout_ms: 100])
     client(server, heartbeat: [send_interval_ms: nil, receive_timeout_ms: nil])
     assert_receive {:nodewire, :ready, _, nil}, 2000
-    assert_receive {:nodewire, :disconnected, _, _}, 1000
+    assert_receive {:nodewire, :disconnected, _, :heartbeat_timeout}, 1000
   end
 
   test "heartbeats do not extend readiness" do

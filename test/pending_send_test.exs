@@ -8,6 +8,7 @@ defmodule NodeWire.PendingSendHandler do
   def handle_message({:job, :crash}, _, _), do: raise("secret exception")
 
   def handle_message({:job, {:actions, actions}}, _, s), do: {:noreply, s, actions}
+  def handle_message({:job, {:chunks, _, _} = chunks}, conn, s), do: handle_info(chunks, conn, s)
 
   def handle_message(message, conn, s) do
     send(s.test, {:got, conn.role, message})
@@ -517,6 +518,96 @@ defmodule NodeWire.PendingSendTest do
     message = {:job, {:actions, chunks(1..3)}}
     TestTransport.report(owner, [{:frame, frame(message)}, {:closed, :transport_closed}])
     assert reason(client) == :transport_closed
+  end
+
+  @heartbeat [heartbeat: [send_interval_ms: nil, receive_timeout_ms: 300]]
+
+  # The client expects heartbeats, but the server sends none.
+  defp expecting_heartbeats do
+    attach(:heartbeat_timeout)
+    %{owner: owner} = pair = pair([limits: [max_lane_pending_messages: 1]], @heartbeat)
+    TestTransport.stall(owner, @files)
+    pair
+  end
+
+  defp heartbeat, do: {:frame, NodeWire.Control.encode(:heartbeat, nil)}
+
+  # The heartbeat counts from now, and nothing follows it.
+  defp assert_heard do
+    refute_receive {:heartbeat_timeout, _, _}, 200
+    assert_receive {:heartbeat_timeout, _, _}, 1000
+  end
+
+  test "a heartbeat held during a handler's wait counts when the wait ends" do
+    %{owner: owner} = pair = expecting_heartbeats()
+    blocked(pair, chunks(1..3), 2)
+    TestTransport.post(owner, {:late, [heartbeat()]})
+    Process.sleep(400)
+    TestTransport.post(owner, {:resume, @files})
+    assert_heard()
+  end
+
+  test "a heartbeat counts if another handler's wait takes it out of the mailbox" do
+    %{owner: owner} = expecting_heartbeats()
+    :sys.suspend(owner)
+    Process.sleep(400)
+    TestTransport.post(owner, {:report, [{:frame, frame({:job, {:actions, chunks(1..3)}})}]})
+    TestTransport.post(owner, {:late, [heartbeat()]})
+    :sys.resume(owner)
+    # Long enough for the first check to be queued during the wait
+    Process.sleep(50)
+    TestTransport.post(owner, {:resume, @files})
+    assert_heard()
+  end
+
+  test "a silent peer is noticed as soon as a handler's wait ends" do
+    %{client: client, owner: owner} = pair = expecting_heartbeats()
+    blocked(pair, chunks(1..3), 2)
+    Process.sleep(400)
+    refute_received {:heartbeat_timeout, _, _}
+    TestTransport.post(owner, {:resume, @files})
+    assert_receive {:heartbeat_timeout, _, _}, 200
+    assert reason(client) == :heartbeat_timeout
+  end
+
+  test "a busy session still notices a silent peer" do
+    %{client: client, client_conn: conn} = expecting_heartbeats()
+
+    for _ <- 1..8 do
+      spawn_link(fn ->
+        Stream.repeatedly(fn -> Connection.notify(conn, {:actions, []}) end)
+        |> Enum.find(&(&1 != :ok))
+      end)
+    end
+
+    assert_receive {:heartbeat_timeout, _, _}, 1000
+    assert reason(client) == :heartbeat_timeout
+  end
+
+  test "heartbeats that arrive while a handler waits count on QUIC" do
+    files = [certfile: "test/fixtures/server.pem", keyfile: "test/fixtures/server.key"]
+    transport = {:quic, [port: 0, options: files]}
+    heartbeat = [send_interval_ms: nil, receive_timeout_ms: 1000]
+    extra = [transport: transport, heartbeat: heartbeat, limits: [max_pending_bytes: 1_000_000]]
+    server = start_supervised!({Server, TestTLS.server_opts(self(), opts(0, extra))})
+
+    link = [bytes_per_second: 4_000_000]
+    {_, port} = NodeWire.TestUdpProxy.start(Server.port(server), link)
+    options = [cacertfile: "test/fixtures/ca.pem"]
+    transport = {:quic, [host: "localhost", port: port, options: options]}
+    extra = [transport: transport, heartbeat: [send_interval_ms: 200]]
+    client = start_supervised!({Client, TestTLS.client_opts(self(), port, opts(port, extra))})
+    eventually(fn -> Client.status(client).connection end)
+
+    assert Client.send(client, {:job, 1}) == :ok
+    started = System.monotonic_time(:millisecond)
+    assert Client.send(client, {:job, {:chunks, [1, 1, 1], 3_000_000}}) == :ok
+    # Anything sent to the server now would be handled first, along with the heartbeat.
+    for _ <- 1..3, do: assert_receive({:got, :client, {:chunk, _}}, 10_000)
+    assert System.monotonic_time(:millisecond) - started > 1500
+    refute_receive {:nodewire, :disconnected, _, _}, 1200
+    assert Client.send(client, {:job, 2}) == :ok
+    assert_receive {:got, :server, {:job, 2}}, 1000
   end
 
   test "a waiting send's key and tag stay out of the session's status" do

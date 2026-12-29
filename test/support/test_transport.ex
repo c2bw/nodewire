@@ -86,6 +86,11 @@ defmodule NodeWire.TestTransport do
   def refs(owner, lane), do: control(owner, {:refs, lane})
   def calls(owner), do: control(owner, :calls)
 
+  # Queues a control without waiting for it. {:late, events} reports events, but if the
+  # session is in await/1 they go behind its mailbox, like a heartbeat that QUIC holds.
+  def post(owner, request),
+    do: send(owner, {__MODULE__, :control, {self(), make_ref()}, request})
+
   defp control(owner, request) do
     ref = Process.monitor(owner)
     send(owner, {__MODULE__, :control, {self(), ref}, request})
@@ -239,7 +244,8 @@ defmodule NodeWire.TestTransport do
     {:ok, before ++ [{:send_failed, ref}], conn}
   end
 
-  defp handle_control({:report, events}, conn), do: {:ok, events, conn}
+  defp handle_control({type, events}, conn) when type in [:report, :late],
+    do: {:ok, events, conn}
 
   defp handle_control({:refs, lane}, conn),
     do: {for({ref, _} <- Map.get(conn.queues, lane, []), do: ref), [], conn}
@@ -253,6 +259,11 @@ defmodule NodeWire.TestTransport do
   @impl true
   def await(conn) do
     receive do
+      {__MODULE__, :control, _, {:late, _}} = message ->
+        result = await(conn)
+        send(self(), message)
+        result
+
       message when elem(message, 0) == __MODULE__ ->
         case handle_message(message, conn) do
           {[], conn} -> await(conn)

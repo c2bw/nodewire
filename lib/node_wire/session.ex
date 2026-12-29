@@ -24,6 +24,8 @@ defmodule NodeWire.Session do
       goodbye: nil,
       app: nil,
       timers: %{},
+      # Passes through the mailbox since the receive timeout, without a heartbeat.
+      silence_checks: 0,
       negotiated: false,
       lanes_allowed: false,
       # Unfinished sends by ref. `from` and `token` are nil for a handler's own sends.
@@ -116,8 +118,14 @@ defmodule NodeWire.Session do
         :readiness ->
           stop(:readiness_timeout, s)
 
-        :receive_heartbeat ->
+        :receive_heartbeat when s.silence_checks == 2 ->
           stop(:heartbeat_timeout, s)
+
+        # After a long callback, a heartbeat may be waiting behind this message, so look again
+        # after the rest of the mailbox. Twice, because another handler's wait can move the
+        # heartbeat from the mailbox to the transport, which then returns it behind the first.
+        :receive_heartbeat ->
+          {:noreply, timer(%{s | silence_checks: s.silence_checks + 1}, kind, 0)}
 
         :send_heartbeat ->
           case send_control(s, Control.encode(:heartbeat, nil)) do
@@ -510,6 +518,7 @@ defmodule NodeWire.Session do
       {:ok, 1, _, _} ->
         case control(s, frame) do
           {:ok, :heartbeat, nil} ->
+            s = %{s | silence_checks: 0}
             {:ok, timer(s, :receive_heartbeat, s.c.heartbeat[:receive_timeout_ms])}
 
           {:ok, :close, %{"reason" => reason}} ->
