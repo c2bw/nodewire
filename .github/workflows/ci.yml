@@ -38,7 +38,7 @@ jobs:
           otp-version: ${{ matrix.otp }}
       - run: mix deps.get --check-locked
       - run: mix compile --warnings-as-errors
-      - run: mix test
+      - run: test/run_parallel.sh
 
   checks:
     name: Format, production build and docs
@@ -56,3 +56,6 @@ jobs:
         env:
           MIX_ENV: prod
       - run: mix docs --warnings-as-errors
+      - run: mix compile --no-optional-deps --force --warnings-as-errors
+      - run: test/compat/run.sh
+      - run: elixir test/compat/no_quicx.exs
