@@ -31,7 +31,13 @@ defmodule NodeWire.Session do
     if manager, do: {:ok, s, {:continue, :connect}}, else: {:ok, s}
   end
 
-  def format_status(_), do: %{state: :redacted}
+  # The last message and the log hold payloads and keys.
+  def format_status(status) do
+    Map.new(status, fn
+      {k, _} when k in [:state, :message, :log] -> {k, :redacted}
+      kept -> kept
+    end)
+  end
 
   def handle_continue(:connect, s) do
     guarded(s, fn ->
@@ -87,7 +93,8 @@ defmodule NodeWire.Session do
     # Callback exceptions after a write must always be reported as ambiguous.
     result =
       try do
-        outgoing(s, message, Keyword.fetch(opts, :on_sent))
+        tag = for {:on_sent, tag} <- opts, do: {:tag, tag}
+        outgoing(s, message, Keyword.take(opts, [:key]) ++ tag)
       rescue
         _ -> {:fatal, {:outcome_unknown, :callback_failed}, s}
       catch
@@ -409,9 +416,13 @@ defmodule NodeWire.Session do
       {:ok, 2, id, data} ->
         case Enum.find(s.conn.protocol.message_types(), fn {_, code} -> code == id end) do
           {name, ^id} ->
-            NodeWire.Events.emit(:message_received, s.conn, nil, %{bytes: byte_size(frame)}, %{
-              message_type: name
-            })
+            NodeWire.Events.emit(
+              :message_received,
+              s.conn,
+              nil,
+              %{bytes: byte_size(frame)},
+              message_metadata(s, name)
+            )
 
             if name in s.c.phases[s.conn.phase].incoming,
               do: decode_message(s, name, data),
@@ -449,12 +460,16 @@ defmodule NodeWire.Session do
     {:error, error, s}
   end
 
-  defp outgoing(s, {name, payload}, tag) do
+  defp outgoing(s, {name, payload}, opts) do
     policy = s.c.phases[s.conn.phase]
+    lane = NodeWire.Protocol.lane(s.conn.protocol, name, opts)
 
     cond do
       not Map.has_key?(s.conn.protocol.message_types(), name) ->
         {:error, {:invalid_outbound, :unknown_message}}
+
+      match?({:error, _}, lane) ->
+        {:error, {:invalid_outbound, :key_not_supported}}
 
       name not in policy.outgoing ->
         r =
@@ -465,6 +480,10 @@ defmodule NodeWire.Session do
         {:error, r}
 
       true ->
+        # Everything sent outside the ready phase is ordered.
+        lane = if s.conn.phase == s.c.ready, do: elem(lane, 1), else: :default
+        metadata = message_metadata(s, name)
+
         with {:ok, payload} <- validate_outbound(s, name, payload),
              {:ok, frame} <- encode_outbound(s, name, payload),
              :ok <- check_frame_size(s, frame) do
@@ -474,9 +493,9 @@ defmodule NodeWire.Session do
             NodeWire.Events.timed(
               :socket_write,
               s.conn,
-              %{message_type: name, bytes: byte_size(frame)},
+              Map.put(metadata, :bytes, byte_size(frame)),
               fn ->
-                s.c.transport_module.send_message(s.link, :default, make_ref(), frame)
+                s.c.transport_module.send_message(s.link, lane, make_ref(), frame)
               end
             )
 
@@ -484,11 +503,15 @@ defmodule NodeWire.Session do
             {:ok, link} ->
               s = %{s | link: link}
 
-              NodeWire.Events.emit(:send_accepted, s.conn, nil, %{bytes: byte_size(frame)}, %{
-                message_type: name
-              })
+              NodeWire.Events.emit(
+                :send_accepted,
+                s.conn,
+                nil,
+                %{bytes: byte_size(frame)},
+                metadata
+              )
 
-              commit_sent(s, tag)
+              commit_sent(s, Keyword.fetch(opts, :tag))
 
             {:error, link} ->
               NodeWire.Events.emit(:send_ambiguous, s.conn, :write_failed)
@@ -518,6 +541,10 @@ defmodule NodeWire.Session do
   end
 
   defp outgoing(_, _, _), do: {:error, {:invalid_outbound, :invalid_message}}
+
+  # Only the declared order: a key may be sensitive.
+  defp message_metadata(s, name),
+    do: %{message_type: name, order: s.conn.protocol.message_order()[name]}
 
   defp encode_outbound(s, name, payload) do
     case s.conn.protocol.encode({name, payload}) do
@@ -619,10 +646,10 @@ defmodule NodeWire.Session do
         valid =
           case action do
             {:send, {n, _}} ->
-              Map.has_key?(s.conn.protocol.message_types(), n) and n in s.c.phases[phase].outgoing
+              sendable?(s, phase, n)
 
-            {:send, {n, _}, [tag: _]} ->
-              Map.has_key?(s.conn.protocol.message_types(), n) and n in s.c.phases[phase].outgoing
+            {:send, {n, _}, opts} ->
+              send_options?(opts) and sendable?(s, phase, n)
 
             {:phase, p} ->
               p in s.c.phases[phase].next
@@ -650,16 +677,22 @@ defmodule NodeWire.Session do
     result != :error
   end
 
+  defp sendable?(s, phase, name),
+    do: Map.has_key?(s.conn.protocol.message_types(), name) and name in s.c.phases[phase].outgoing
+
+  defp send_options?(opts),
+    do: Keyword.keyword?(opts) and Keyword.keys(opts) -- [:tag, :key] == []
+
   defp actions(s, []), do: {:ok, s}
 
   defp actions(s, [a | rest]) do
     result =
       case a do
         {:send, message} ->
-          outgoing(s, message, :error)
+          outgoing(s, message, [])
 
-        {:send, message, [tag: tag]} ->
-          outgoing(s, message, {:ok, tag})
+        {:send, message, opts} ->
+          outgoing(s, message, opts)
 
         {:phase, next} ->
           phase(s, next)

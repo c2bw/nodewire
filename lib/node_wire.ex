@@ -134,8 +134,11 @@ defmodule NodeWire do
         ]
   @typedoc "Local dispatch wait in milliseconds, or `:infinity`."
   @type call_options :: [{:timeout_ms, timeout()}]
-  @typedoc "Dispatch timeout and optional tag passed to `c:NodeWire.Handler.handle_sent/3`."
-  @type send_options :: [{:timeout_ms, timeout()} | {:on_sent, term()}]
+  @typedoc """
+  Dispatch timeout, optional tag passed to `c:NodeWire.Handler.handle_sent/3`, and
+  optional ordering key for a message with a named `:order` group.
+  """
+  @type send_options :: [{:timeout_ms, timeout()} | {:on_sent, term()} | {:key, term()}]
   @typedoc "Pre-write rejection or an explicitly unknown delivery outcome."
   @type send_error ::
           :not_connected
