@@ -12,12 +12,12 @@ defmodule NodeWire.Transport.QUIC.Inbound do
   defstruct [
     :max_lanes,
     :max_packet_bytes,
-    # Receive budget not reserved
+    # Receive budget of the numbered lanes, less what they have reserved
     :budget,
     streams: %{},
     # Stream ids, the most recently served last
     turns: [],
-    # Streams waiting for budget, oldest first
+    # Lanes waiting for budget, oldest first
     waiting: [],
     allowed: false,
     # Default messages delivered
@@ -244,7 +244,9 @@ defmodule NodeWire.Transport.QUIC.Inbound do
       readable?(s, stream)
   end
 
-  defp needs_budget?(stream), do: match?({:frame, _}, stream.partial) and stream.reserved == 0
+  # The default lane may always hold one incomplete message, whatever the others hold.
+  defp needs_budget?(%{number: number, partial: {:frame, _}, reserved: 0}), do: number != 0
+  defp needs_budget?(_), do: false
 
   # Strictly in order, so small messages can't keep a large one waiting forever.
   defp reserve(%{waiting: [id | waiting]} = s) do

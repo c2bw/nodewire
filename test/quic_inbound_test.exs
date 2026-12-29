@@ -149,6 +149,21 @@ defmodule NodeWire.QuicInboundTest do
     assert {["a1", "b1", "a2", "b2", "a3", "b3"], _, _} = pop_all(s)
   end
 
+  test "the default lane isn't held up by the budget" do
+    [size, chunk] = [100_000, 65_536]
+    s = allowed(max_receive_bytes: size, max_packet_bytes: size)
+    {[{:read, :a}], s} = open(s, :a, bytes(lane: {1, 0}) <> <<1, size::32>>)
+
+    message = :binary.copy("d", size)
+    <<first::binary-size(^chunk), rest::binary>> = bytes(lane: {0, 0}, frame: message)
+    assert {[{:read, :d}], s} = open(s, :d, first)
+    assert {[], s} = data(s, :d, rest)
+    assert {:frame, ^message, [{:read, :d}], s} = Inbound.pop(s)
+
+    # Popping it gives no budget to the other lanes.
+    assert {[], _} = open(s, :b, bytes(lane: {2, 0}) <> <<1, 1::32>>)
+  end
+
   describe "the budget" do
     setup do
       %{
@@ -182,14 +197,33 @@ defmodule NodeWire.QuicInboundTest do
 
     test "doesn't hold back messages that are already complete", %{s: s, header: header} do
       {[{:read, :a}], s} = open(s, :a, bytes(lane: {1, 0}) <> header)
-      {[], s} = open(s, :d, lane: {0, 0}, frame: String.duplicate("d", 50))
-      assert {:frame, _, [{:read, :d}], _} = Inbound.pop(s)
+      {[], s} = open(s, :b, lane: {2, 0}, frame: String.duplicate("b", 50))
+      assert {:frame, _, [{:read, :b}], _} = Inbound.pop(s)
     end
 
     test "isn't taken by a lane that can't be read yet", %{s: s, header: header} do
       {[], s} = open(s, :d, bytes(lane: {0, 0}, sync: 1) <> header)
       {[], s} = open(s, :b, bytes(lane: {2, 1}) <> header)
       assert {[{:read, :a}], _} = open(s, :a, bytes(lane: {1, 0}) <> header)
+    end
+
+    test "covers every lane but the default one, which holds one message more" do
+      [size, chunk] = [100_000, 65_536]
+      header = <<1, size::32>>
+      s = allowed(max_receive_bytes: size, max_packet_bytes: size)
+
+      {[{:read, :a}], s} = open(s, :a, bytes(lane: {1, 0}) <> header)
+      {[{:read, :a}], s} = data(s, :a, :binary.copy("a", size - 1))
+      {[{:read, :d}], s} = open(s, :d, bytes(lane: {0, 0}) <> header)
+      {[{:read, :d}], s} = data(s, :d, :binary.copy("d", size - 1))
+      {[], s} = open(s, :b, bytes(lane: {2, 0}) <> header <> :binary.copy("b", chunk - 26))
+      assert Inbound.buffered_bytes(s) == 2 * (size - 1) + chunk - 26
+
+      # The last byte of each message comes with a chunk's worth of the next.
+      next = header <> :binary.copy("n", chunk - 6)
+      {[], s} = data(s, :a, "a" <> next)
+      {[], s} = data(s, :d, "d" <> next)
+      assert Inbound.buffered_bytes(s) <= 2 * size + 3 * chunk
     end
   end
 

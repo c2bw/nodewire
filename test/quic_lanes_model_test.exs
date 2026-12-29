@@ -6,7 +6,7 @@ defmodule NodeWire.QuicLanesModelTest do
   @operations 100
   @max_chunk 150
   @max_padding 200
-  # Room for one of the largest messages, so lanes compete for it.
+  # The budget, and the largest message, so lanes compete for it.
   @max_message 300
   # A write completes once no more than this is unread.
   @stream_window 64
@@ -203,7 +203,7 @@ defmodule NodeWire.QuicLanesModelTest do
   defp received(w, {:ok, commands, inbound}), do: received(w, {commands, inbound})
 
   defp received(w, {commands, inbound}) when is_list(commands) do
-    assert Inbound.buffered_bytes(inbound) <= @max_message + @max_chunk * map_size(w.net)
+    assert Inbound.buffered_bytes(inbound) <= 2 * @max_message + @max_chunk * map_size(w.net)
     Enum.reduce(commands, %{w | in: inbound, dry: false}, &receiver/2)
   end
 
