@@ -256,10 +256,17 @@ could leave the control stream with no credit, and heartbeats would then fail.
 - NodeWire sets `connection_window` to at least `(max_lanes + 2) * stream_window`.
   `stream_window` defaults to 1 MiB, giving 18 MiB. Smaller user values raise, as do
   combinations above the 256 MiB that `quicx` allows.
-- Incomplete messages could need `max_lanes * max_packet_bytes`. Each connection instead
-  has a receive budget (`:max_receive_bytes`, 16 MiB or `:max_packet_bytes` if larger).
-  A lane reserves a message's full length before reading its body, or waits. Reservations
-  are first come, first served, and any legal message fits, so this can't deadlock.
+- Incomplete messages could need `max_lanes * max_packet_bytes`. The numbered lanes
+  instead share a receive budget (`:max_receive_bytes`, by default four times 16 MiB, or
+  four times `:max_packet_bytes` if that is larger). A lane reserves a message's full
+  length before reading the rest of its body, or waits. Reservations are first come,
+  first served, and any legal message fits, so this can't deadlock. A message that has
+  already arrived whole needs no reservation.
+- The default lane doesn't use this budget. It may always hold one incomplete message of
+  up to `:max_packet_bytes`, so a stalled transfer on another lane can't leave it
+  without room. It still waits at ordering points.
+- A connection therefore buffers at most `:max_receive_bytes` plus `:max_packet_bytes`,
+  plus one chunk of up to 64 KiB per stream.
 - Lanes with complete messages are served in turn, so a busy one can't starve the rest.
 - The QUIC stream limit is set to twice `:max_lanes` plus two, because `quicx` opens
   streams synchronously and returned credit can arrive after DONE. If opening with a
