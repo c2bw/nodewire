@@ -34,6 +34,8 @@ defmodule NodeWire.Transport.TLS do
 
   @impl true
   def validate!(opts, c) do
+    check_address!(opts, c.role)
+
     # Erlang socket options may be bare atoms such as :inet6, which Keyword rejects.
     {tls, socket_flags} =
       opts
@@ -46,6 +48,21 @@ defmodule NodeWire.Transport.TLS do
       do: raise(ArgumentError, "client TLS verify must be :verify_peer or :verify_none")
 
     %{tls: tls, socket_flags: socket_flags}
+  end
+
+  # Fetching a missing one later would only show up as a failed connection.
+  defp check_address!(opts, role) do
+    host = opts[:host]
+
+    if role == :client and
+         (is_nil(host) or not (is_binary(host) or is_list(host) or is_atom(host))),
+       do: raise(ArgumentError, "TLS clients need a :host, as a string or charlist")
+
+    # Only a server can let the system choose.
+    lowest = if role == :server, do: 0, else: 1
+
+    unless opts[:port] in lowest..65_535,
+      do: raise(ArgumentError, "TLS #{role}s need a :port from #{lowest} to 65535")
   end
 
   @impl true
@@ -83,6 +100,10 @@ defmodule NodeWire.Transport.TLS do
     :ssl.close(listener)
     :ok
   end
+
+  # Erlang reads the files for each connection, but caches them for the whole node.
+  @impl true
+  def reload_certs(_, _), do: :ssl.clear_pem_cache()
 
   @impl true
   def accept(listener) do
@@ -218,11 +239,38 @@ defmodule NodeWire.Transport.TLS do
 
   @impl true
   def close(conn, last_frame, timeout_ms) do
-    # The system still delivers what was sent before a close, so :finish needs nothing.
-    if is_binary(last_frame), do: :ssl.send(conn.socket, last_frame)
-    # OTP 29 ignores the timeout once connected, and waits up to 5 s for the peer.
-    :ssl.close(conn.socket, timeout_ms)
+    result = if last_frame, do: finish(conn.socket, last_frame, deadline(timeout_ms))
+
+    # OTP 29 ignores the timeout once connected, and waits up to 5 s for the peer. If it had
+    # its time already, the socket closes with its owner, which ends after this.
+    if result != {:error, :timeout}, do: :ssl.close(conn.socket, timeout_ms)
     :ok
+  end
+
+  # Closing a TCP socket with unread data resets the connection, and the peer then loses what
+  # it hasn't read yet. So this reads until the peer closes.
+  defp finish(socket, last_frame, deadline) do
+    # A CLOSE or REJECT makes the peer close. If this side closed first, a peer that is still
+    # sending would fail before it reads them.
+    ended =
+      if last_frame == :finish,
+        do: :ssl.shutdown(socket, :write),
+        else: :ssl.send(socket, last_frame)
+
+    with :ok <- ended,
+         :ok <- :ssl.setopts(socket, active: false, packet: :raw),
+         do: discard_incoming(socket, deadline)
+  end
+
+  defp deadline(timeout_ms), do: System.monotonic_time(:millisecond) + timeout_ms
+
+  defp discard_incoming(socket, deadline) do
+    remaining = deadline - System.monotonic_time(:millisecond)
+
+    if remaining > 0,
+      do:
+        with({:ok, _} <- :ssl.recv(socket, 0, remaining), do: discard_incoming(socket, deadline)),
+      else: {:error, :timeout}
   end
 
   def socket_options(c, stage) do

@@ -40,6 +40,73 @@ defmodule NodeWire.LifecycleTest do
     refute_receive {:bundle, _}, 100
   end
 
+  test "a client learns that its server is shutting down, and returns" do
+    server = server()
+    port = Server.port(server)
+    reconnect = [enabled: true, initial_interval_ms: 300, interval_ms: 300]
+    client = client(server, reconnect: reconnect)
+    assert_receive {:nodewire, :ready, first, nil}, 2000
+
+    :ok = stop_supervised(Server)
+    eventually(fn -> Client.status(client).reason == :server_shutdown end)
+
+    server(transport: TestTLS.transport(:server, port))
+    assert_receive {:nodewire, :ready, second, nil}, 5000
+    refute second.id == first.id
+  end
+
+  test "a server learns that its client is leaving" do
+    server = server()
+    client = client(server)
+
+    for ending <- [:disconnect, :reconnect, :stop] do
+      assert_receive {:nodewire, :ready, %{id: id}, nil}, 2000
+
+      case ending do
+        :disconnect ->
+          eventually(fn -> Client.status(client).connection end)
+          :ok = Client.disconnect(client)
+          # For the next round
+          :ok = Client.reconnect(client)
+
+        :reconnect ->
+          eventually(fn -> Client.status(client).connection end)
+          :ok = Client.reconnect(client)
+
+        :stop ->
+          eventually(fn -> Client.status(client).connection end)
+          :ok = stop_supervised(Client)
+      end
+
+      assert_receive {:nodewire, :disconnected, %{id: ^id}, :client_shutdown}, 2000
+    end
+  end
+
+  test "a client can stay away from a server that shut down" do
+    server = server()
+    policy = %{server_shutdown: :permanent}
+    reconnect = [enabled: true, initial_interval_ms: 10, interval_ms: 10]
+    client = client(server, reconnect: reconnect, reconnect_policy: policy)
+    assert_receive {:nodewire, :ready, _, nil}, 2000
+
+    :ok = stop_supervised(Server)
+    eventually(fn -> Client.status(client).reason == :server_shutdown end)
+    Process.sleep(100)
+    assert %{state: :disconnected, reason: :server_shutdown} = Client.status(client)
+  end
+
+  # The server waits 1.5 s for its connections.
+  for {auth_ms, reason} <- [{300, :server_shutdown}, {4000, :transport_closed}] do
+    test "a server stops while a client's authentication takes #{auth_ms} ms" do
+      server = server(handler_args: %{test: self(), auth_sleep: unquote(auth_ms)})
+      client = client(server)
+      Process.sleep(150)
+      :ok = stop_supervised(Server)
+      eventually(fn -> Client.status(client).reason != nil end)
+      assert Client.status(client).reason == unquote(reason)
+    end
+  end
+
   test "stopping a server logs nothing" do
     log =
       ExUnit.CaptureLog.capture_log(fn ->

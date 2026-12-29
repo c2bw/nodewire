@@ -76,6 +76,17 @@ defmodule Compat.Peer do
       exchange(server, 3, 16)
       :ok = NodeWire.Server.disconnect(server, "agent")
     end)
+
+    # 0.1.3 doesn't announce that it stops.
+    if System.get_env("NW_COMPAT_NEW") do
+      receive do
+        {:nodewire, :ready, _, _} -> :ok
+      after
+        30_000 -> raise "no client became ready"
+      end
+
+      :ok = Supervisor.stop(server)
+    end
   end
 
   def run(["client", port_file]) do
@@ -93,6 +104,12 @@ defmodule Compat.Peer do
     :ok = NodeWire.Client.reconnect(accepted)
     await({:disconnected, :normal})
     status(accepted, :normal)
+
+    unless System.get_env("NW_COMPAT_NEW") do
+      :ok = NodeWire.Client.reconnect(accepted)
+      await({:disconnected, :server_shutdown})
+      status(accepted, :server_shutdown)
+    end
   end
 
   defp session(fun) do

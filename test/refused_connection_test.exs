@@ -57,4 +57,36 @@ defmodule NodeWire.RefusedConnectionTest do
     start_supervised!({Client, TestTLS.client_opts(self(), port)}, id: :second)
     assert_receive {:refused, %{reason: :max_connections}}, 1000
   end
+
+  test "a client that never sends its HELLO is told and reported" do
+    test = self()
+    id = {__MODULE__, make_ref()}
+
+    :telemetry.attach(
+      id,
+      [:node_wire, :handshake_rejected],
+      fn _, _, metadata, _ -> send(test, {:rejected, metadata.role, metadata.reason}) end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(id) end)
+    server = server(handshake: [timeout_ms: 300], transport: tls(:server, port: 0))
+    options = [verify: :verify_none, active: false, packet: 4, mode: :binary]
+    {:ok, socket} = :ssl.connect(~c"localhost", Server.port(server), options)
+
+    assert {:ok, frame} = :ssl.recv(socket, 0, 1000)
+    assert NodeWire.Control.decode(frame) == {:ok, :reject, %{"code" => "handshake_timeout"}}
+    assert_receive {:rejected, :server, :handshake_timeout}, 1000
+    refute_received {:refused, _}
+  end
+
+  test "an authentication that takes too long is reported" do
+    args = %{test: self(), auth_sleep: 1000}
+    server = server(handshake: [timeout_ms: 300], handler_args: args)
+    start_supervised!({Client, TestTLS.client_opts(self(), Server.port(server))})
+    assert_receive {:refused, %{reason: :handshake_timeout}}, 1000
+    assert Server.connections(server) == []
+  end
+
+  defp tls(:server, address), do: {:tls, address ++ [options: TestTLS.server_options()]}
 end

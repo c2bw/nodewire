@@ -17,6 +17,44 @@ public API and behavior; internal refactors are included when they affect users.
 - Functions and modules hidden from the API documentation are implementation
   details and are not covered by the public API compatibility policy.
 
+## 0.2.1 - Unreleased
+
+### Added
+
+- `NodeWire.Server.reload_certs/1` makes new connections use renewed certificate files,
+  without closing existing connections. On QUIC, this previously needed a restart.
+- A server that stops tells its clients. `NodeWire.Client.status/1` and
+  `handle_disconnect/3` then give the reason `:server_shutdown` instead of
+  `:transport_closed`, for clients on older versions too. They reconnect as before, unless
+  their `:reconnect_policy` makes `:server_shutdown` permanent, so check that if you set it.
+
+### Changed
+
+- `NodeWire.Client.disconnect/1`, `NodeWire.Client.reconnect/1` and stopping a client or
+  server now give messages already sent about a second to arrive, on both transports. They
+  usually return at once, but can take up to 1.5 seconds if the peer is slow or gone.
+- When a client is stopped, or told to disconnect or reconnect, the server's
+  `handle_disconnect/3` and `:lifecycle_observer` get the reason `:client_shutdown` instead
+  of `:transport_closed`.
+- A TLS endpoint without a usable `:host` or `:port` raises when it is configured. Clients
+  used to retry forever with `:callback_failed`.
+- A connection that exceeds the handshake's `timeout_ms` on a server now emits
+  `:handshake_rejected`, or `:connection_refused` if `authenticate/3` or
+  `handle_negotiated/2` is still running. Both have the reason `:handshake_timeout`.
+  Previously it left no trace.
+
+### Fixed
+
+- Messages for which `send` had returned `:ok` could be lost when a connection ended in an
+  orderly way. On QUIC, this happened when you disconnected a client or stopped either
+  side. On TLS, it could happen with any ending, including a `:close` action, if the side
+  that ended the connection had incoming messages it hadn't read. Messages can still be
+  lost after an error, or if a process is killed or crashes.
+- On TLS, a client turned away by a full server could see `:transport_closed` instead of
+  `:server_busy`.
+- `NodeWire.Server.disconnect/3` returned `{:error, {:outcome_unknown, :timeout}}` after 5
+  seconds if a TLS client was hanging. It now takes about a second and returns `:ok`.
+
 ## 0.2.0
 
 Connections can now run over QUIC, and messages can opt out of waiting for each other.

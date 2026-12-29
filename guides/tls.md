@@ -23,12 +23,18 @@ those are ignored.
 
 ## Renewing certificates
 
-Replace the certificate and key files in place. New connections use them within a few
-minutes, because Erlang caches the files. To apply them immediately, call
-`:ssl.clear_pem_cache()` on the server. Existing connections aren't affected.
+Replace the certificate and key files in place, then call
+`NodeWire.Server.reload_certs/1`:
 
-A QUIC server reads the files only when it starts, so restart it after replacing them.
-That closes its connections, and the agents reconnect.
+```elixir
+:ok = NodeWire.Server.reload_certs(MyApp.Server)
+```
+
+New connections use the new files. Existing connections aren't affected.
+
+A QUIC server returns an error if it can't use the files, and keeps the certificate it
+has. Without the call, it uses the old one until it restarts. A TLS server doesn't check
+the files, and also picks them up by itself within a few minutes.
 
 ## IPv6
 

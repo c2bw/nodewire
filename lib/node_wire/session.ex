@@ -5,8 +5,48 @@ defmodule NodeWire.Session do
 
   @close_timeout_ms 1_000
 
+  # A session gets this long to deliver what was sent, and to notice that it should.
+  @finish_timeout_ms @close_timeout_ms + 500
+
   def start_link(arg), do: GenServer.start_link(__MODULE__, arg)
   def start(arg), do: GenServer.start(__MODULE__, arg)
+
+  @doc """
+  Tells the peers that this side is leaving, and ends the sessions once the peers have
+  received what was sent. Kills those that take too long. With `:stopped`, their handlers'
+  `handle_disconnect/3` runs, with `:killed` it doesn't. Returns when all have ended.
+  """
+  def finish_all(pids, how) do
+    monitors =
+      for pid <- pids, into: %{} do
+        ref = Process.monitor(pid)
+        send(pid, {:nw_finish, how})
+        {ref, pid}
+      end
+
+    timer = Process.send_after(self(), {:nw_finish_timeout, monitors}, @finish_timeout_ms)
+    await_finished(monitors, monitors)
+    Process.cancel_timer(timer)
+
+    receive do
+      {:nw_finish_timeout, ^monitors} -> :ok
+    after
+      0 -> :ok
+    end
+  end
+
+  defp await_finished(left, _) when map_size(left) == 0, do: :ok
+
+  defp await_finished(left, all) do
+    receive do
+      {:DOWN, ref, :process, _, _} when is_map_key(left, ref) ->
+        await_finished(Map.delete(left, ref), all)
+
+      {:nw_finish_timeout, ^all} ->
+        for {_, pid} <- left, do: Process.exit(pid, :kill)
+        await_finished(left, all)
+    end
+  end
 
   def init({c, registry, manager}) do
     if manager, do: Process.monitor(manager)
@@ -72,7 +112,7 @@ defmodule NodeWire.Session do
     end)
   end
 
-  def handle_call({:bootstrap, link}, {worker, _}, s) do
+  def handle_call({:bootstrap, link}, {worker, _} = from, s) do
     Process.link(worker)
     s = %{s | link: link}
     NodeWire.Events.emit(:tls_connected, s.conn)
@@ -83,7 +123,9 @@ defmodule NodeWire.Session do
           {:reply, :ok, s, {:continue, :events}}
 
         {:error, r, s} ->
-          {:stop, :normal, {:error, r}, cleanup(r, rejection(s, r))}
+          # The worker needn't wait for the close.
+          GenServer.reply(from, {:error, r})
+          stop(r, rejection(s, r))
       end
     end)
   end
@@ -110,8 +152,16 @@ defmodule NodeWire.Session do
 
   def handle_call(_, _, s), do: {:reply, {:error, :stale_connection}, s}
 
-  # Closes at once, even if the client was stopped in order. A supervisor may already be
-  # starting the next one, which the server refuses while this connection has its identity.
+  # From finish_all/2. The client or server waits, so that no successor is refused because this
+  # connection still has its identity.
+  def handle_info({:nw_finish, :stopped}, s), do: stop(:transport_closed, leave(s))
+
+  def handle_info({:nw_finish, :killed}, s) do
+    close_admission(s)
+    {:stop, :normal, s |> leave() |> answer_callers() |> close()}
+  end
+
+  # The client was killed or crashed. A supervisor may already be starting the next one.
   def handle_info({:DOWN, _, :process, manager, _}, %{manager: manager} = s),
     do: stop(:transport_closed, s)
 
@@ -261,7 +311,7 @@ defmodule NodeWire.Session do
 
   defp reserved_message?(message, _)
        when is_tuple(message) and tuple_size(message) > 0 and
-              elem(message, 0) in [:nodewire_app, :nw_timer],
+              elem(message, 0) in [:nodewire_app, :nw_timer, :nw_finish],
        do: true
 
   defp reserved_message?(message, s), do: s.c.transport_module.own_message?(message)
@@ -348,8 +398,12 @@ defmodule NodeWire.Session do
   defp server_handshake(s) do
     NodeWire.Events.emit(:handshake_started, s.conn)
 
-    case recv_control(s) do
+    # The worker kills the session after handshake_timeout, so give the reason just before.
+    timeout = s.c.handshake_timeout - min(div(s.c.handshake_timeout, 10), 100)
+
+    case recv_control(s, timeout) do
       {:ok, frame, s} -> hello(s, frame)
+      {:error, :timeout, s} -> {:error, :handshake_timeout, s}
       {:error, _, s} -> {:error, :invalid_handshake, s}
     end
   end
@@ -408,7 +462,7 @@ defmodule NodeWire.Session do
            frame = Control.encode(:hello, hello),
            true <- byte_size(frame) <= s.c.limits[:max_handshake_packet_bytes],
            {:ok, s} <- send_control(s, frame),
-           {:ok, frame, s} <- recv_control(s) do
+           {:ok, frame, s} <- recv_control(s, s.c.handshake_timeout) do
         case Control.decode(frame, s.c.limits[:max_handshake_packet_bytes]) do
           {:ok, :accept, accept} ->
             case Negotiation.accept(s.c.protocols, accept, s.c.required) do
@@ -457,8 +511,8 @@ defmodule NodeWire.Session do
     end
   end
 
-  defp recv_control(s) do
-    case s.c.transport_module.recv_control(s.link, s.c.handshake_timeout) do
+  defp recv_control(s, timeout) do
+    case s.c.transport_module.recv_control(s.link, timeout) do
       {:ok, frame, link} -> {:ok, frame, %{s | link: link}}
       {:error, reason, link} -> {:error, reason, %{s | link: link}}
     end
@@ -916,6 +970,16 @@ defmodule NodeWire.Session do
     {Control.decode_close_reason(code), %{s | goodbye: frame}}
   end
 
+  # A peer that is still sending must be told. Without a CLOSE, its write would fail, and it
+  # would drop what it hasn't handled yet.
+  defp leave(%{negotiated: true} = s) do
+    {_, s} = goodbye(s, if(s.c.role == :server, do: :server_shutdown, else: :client_shutdown))
+    s
+  end
+
+  # The peer wouldn't understand a CLOSE yet.
+  defp leave(s), do: s
+
   # The handler wants to stop, so nothing is wrong with the connection.
   defp finish(s, {:stop, _, _}), do: finish(s)
   defp finish(s, _), do: s
@@ -925,6 +989,7 @@ defmodule NodeWire.Session do
        when r in [
               :authentication_failed,
               :duplicate_identity,
+              :handshake_timeout,
               :incompatible_protocol,
               :missing_capabilities
             ],

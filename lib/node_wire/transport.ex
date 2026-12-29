@@ -16,6 +16,8 @@ defmodule NodeWire.Transport do
   @callback listen(NodeWire.Config.t()) :: {:ok, listener :: term()} | {:error, atom()}
   @callback port(listener :: term()) :: :inet.port_number()
   @callback close_listener(listener :: term()) :: :ok
+  # Reads the certificate and key files again, for new connections.
+  @callback reload_certs(listener :: term(), NodeWire.Config.t()) :: :ok | {:error, term()}
   @callback accept(listener :: term()) ::
               {:ok, pending :: term()} | {:retry, atom()} | {:refused, atom()} | {:error, term()}
   # Leaves the pending connection open when it fails, so that the caller can report the

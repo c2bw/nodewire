@@ -21,6 +21,7 @@ defmodule NodeWire.RecordingTransport do
 
   def port(listener), do: TLS.port(listener.socket)
   def close_listener(listener), do: TLS.close_listener(listener.socket)
+  def reload_certs(listener, c), do: TLS.reload_certs(listener.socket, c)
 
   def accept(%{c: c, used: used} = listener) do
     first = c.args[:first_accept]

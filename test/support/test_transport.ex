@@ -108,6 +108,9 @@ defmodule NodeWire.TestTransport do
   end
 
   @impl true
+  def reload_certs(_, _), do: :ok
+
+  @impl true
   def multi_lane?, do: true
 
   @impl true

@@ -19,6 +19,9 @@ defmodule NodeWire.Server do
 
   Returns once the listener starts; peer authentication and readiness happen
   later. Invalid configuration raises. Listener startup failures return errors.
+
+  Stopping the server gives messages already sent about a second to arrive, and tells the
+  clients, which then have the reason `:server_shutdown`.
   """
   @spec start_link(NodeWire.options()) :: Supervisor.on_start()
   def start_link(%NodeWire.Config{} = c),
@@ -70,6 +73,20 @@ defmodule NodeWire.Server do
   """
   @spec port(Supervisor.supervisor()) :: :inet.port_number()
   def port(server), do: GenServer.call(child(server, NodeWire.Server.Listener), :port)
+
+  @doc """
+  Makes new connections use the certificate and key files as they are now.
+
+  Replace the files first. Existing connections aren't affected. Only the server's own
+  certificate is read again, not `:cacertfile`.
+
+  On QUIC, returns an error and keeps the current certificate if the files can't be used.
+  On TLS, the files aren't checked, and Erlang's certificate cache is cleared for the whole
+  node. Exits if the listener is unavailable.
+  """
+  @spec reload_certs(Supervisor.supervisor()) :: :ok | {:error, term()}
+  def reload_certs(server),
+    do: GenServer.call(child(server, NodeWire.Server.Listener), :reload_certs)
 
   @doc """
   Sends a declared message to an authenticated identity.

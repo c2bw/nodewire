@@ -8,9 +8,21 @@ defmodule NodeWire.Server.Listener do
   def start_link(arg), do: GenServer.start_link(__MODULE__, arg)
 
   def init({server, c}) do
+    # So that terminate/2 runs when the server stops.
+    Process.flag(:trap_exit, true)
+
     case c.transport_module.listen(c) do
       {:ok, listener} ->
-        s = %{server: server, c: c, listener: listener, port: c.transport_module.port(listener)}
+        s = %{
+          server: server,
+          c: c,
+          listener: listener,
+          port: c.transport_module.port(listener),
+          acceptor: nil,
+          # The sessions' supervisor, once the acceptor has looked it up
+          sessions: nil
+        }
+
         {:ok, s, {:continue, :accept}}
 
       {:error, reason} ->
@@ -22,12 +34,50 @@ defmodule NodeWire.Server.Listener do
 
   def handle_continue(:accept, s) do
     # The acceptor is linked to this listener; passive sockets are handed to bounded workers.
-    spawn_link(fn -> accept(s, nil) end)
-    {:noreply, s}
+    listener = self()
+
+    acceptor =
+      spawn_link(fn ->
+        # The server is still starting, or already stopping, when the listener could ask.
+        send(listener, {:sessions, NodeWire.Server.child(s.server, DynamicSupervisor)})
+        accept(s, nil)
+      end)
+
+    {:noreply, %{s | acceptor: acceptor}}
   end
 
   def handle_call(:port, _, s), do: {:reply, s.port, s}
-  def terminate(_, s), do: s.c.transport_module.close_listener(s.listener)
+
+  def handle_call(:reload_certs, _, s),
+    do: {:reply, s.c.transport_module.reload_certs(s.listener, s.c), s}
+
+  def handle_info({:sessions, pid}, s), do: {:noreply, %{s | sessions: pid}}
+
+  # Without trap_exit, this would have ended the listener. The supervisor reports it.
+  def handle_info({:EXIT, _, reason}, s) when reason != :normal,
+    do: {:stop, {:shutdown, reason}, s}
+
+  def handle_info(_, s), do: {:noreply, s}
+
+  # The listener is the first child to stop. On QUIC, the sessions need its socket to deliver
+  # what was sent.
+  def terminate(_, s) do
+    if s.acceptor do
+      Process.unlink(s.acceptor)
+      Process.exit(s.acceptor, :kill)
+    end
+
+    NodeWire.Session.finish_all(sessions(s.sessions), :killed)
+    s.c.transport_module.close_listener(s.listener)
+  end
+
+  defp sessions(nil), do: []
+
+  defp sessions(supervisor) do
+    for {_, pid, _, _} <- DynamicSupervisor.which_children(supervisor), is_pid(pid), do: pid
+  catch
+    :exit, _ -> []
+  end
 
   # `last_error` limits logging to once per run of identical failures.
   defp accept(s, last_error) do
@@ -111,7 +161,10 @@ defmodule NodeWire.Server.Listener do
             try do
               GenServer.call(pid, {:bootstrap, link}, s.c.handshake_timeout)
             catch
-              :exit, _ -> Process.exit(pid, :kill)
+              :exit, reason ->
+                # The session is stuck, so it can't report this itself.
+                if match?({:timeout, _}, reason), do: refused(s, :handshake_timeout)
+                Process.exit(pid, :kill)
             end
 
           _ ->

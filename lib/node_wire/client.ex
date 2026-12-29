@@ -16,7 +16,9 @@ defmodule NodeWire.Client do
   configuration raises; observe `status/1` for subsequent connection failures.
   Handler state is initialized afresh on every connection attempt.
 
-  On QUIC, messages sent just before the client is stopped may be lost.
+  Stopping the client gives messages already sent about a second to arrive, and the server
+  gets the reason `:client_shutdown`.
+  They may be lost if it is killed instead.
   """
   @spec start_link(NodeWire.options()) :: GenServer.on_start()
   def start_link(%NodeWire.Config{} = c),
@@ -60,17 +62,19 @@ defmodule NodeWire.Client do
   def status(client), do: GenServer.call(client, :status)
 
   @doc """
-  Kills the current session and disables retries until `reconnect/1` is called.
+  Ends the current session and disables retries until `reconnect/1` is called.
 
-  This does not perform a graceful CLOSE exchange. On QUIC, messages sent just before may
-  be lost. Exits if the client is unavailable.
+  The server gets the reason `:client_shutdown`. The client's
+  `c:NodeWire.Handler.handle_disconnect/3` doesn't run. Messages already sent get about a
+  second to arrive, and this returns after that. If the session's own handler calls this,
+  they get no time and the server gets no reason. Exits if the client is unavailable.
   """
   @spec disconnect(GenServer.server()) :: :ok
   def disconnect(client), do: GenServer.call(client, :disconnect)
 
   @doc """
-  Kills any existing session and starts a fresh asynchronous connection attempt. On QUIC,
-  messages sent just before may be lost.
+  Ends any existing session as `disconnect/1` does, and starts a fresh asynchronous
+  connection attempt.
 
   Re-enables attempts after `disconnect/1` or a permanent failure, and restarts the
   retry delay from its shortest. The configured
@@ -80,21 +84,24 @@ defmodule NodeWire.Client do
   def reconnect(client), do: GenServer.call(client, :reconnect)
 
   @doc false
-  def init(c),
-    do:
-      {:ok,
-       %{
-         c: c,
-         pid: nil,
-         conn: nil,
-         timer: nil,
-         deadline: nil,
-         generation: make_ref(),
-         enabled: true,
-         reason: nil,
-         attempts: 0,
-         connected_at: nil
-       }, {:continue, :connect}}
+  def init(c) do
+    # So that terminate/2 runs when a supervisor stops the client.
+    Process.flag(:trap_exit, true)
+
+    {:ok,
+     %{
+       c: c,
+       pid: nil,
+       conn: nil,
+       timer: nil,
+       deadline: nil,
+       generation: make_ref(),
+       enabled: true,
+       reason: nil,
+       attempts: 0,
+       connected_at: nil
+     }, {:continue, :connect}}
+  end
 
   @doc false
   def handle_continue(:connect, s), do: {:noreply, connect(s)}
@@ -122,13 +129,13 @@ defmodule NodeWire.Client do
          reason: s.reason
        }, s}
 
-  def handle_call(:disconnect, _, s) do
-    if s.pid, do: Process.exit(s.pid, :kill)
+  def handle_call(:disconnect, {caller, _}, s) do
+    end_session(s, caller, :killed)
     {:reply, :ok, %{s | enabled: false, generation: make_ref(), conn: nil}}
   end
 
-  def handle_call(:reconnect, _, s) do
-    if s.pid, do: Process.exit(s.pid, :kill)
+  def handle_call(:reconnect, {caller, _}, s) do
+    end_session(s, caller, :killed)
     {:reply, :ok, connect(%{s | enabled: true, generation: make_ref(), attempts: 0})}
   end
 
@@ -171,7 +178,19 @@ defmodule NodeWire.Client do
   def handle_info({:retry, gen}, %{generation: gen, pid: nil, enabled: true} = s),
     do: {:noreply, connect(s)}
 
+  # Without trap_exit, this would have ended the client.
+  def handle_info({:EXIT, _, reason}, s) when reason != :normal, do: {:stop, reason, s}
+
   def handle_info(_, s), do: {:noreply, s}
+
+  defp end_session(%{pid: nil}, _, _), do: :ok
+
+  # A session whose handler is calling can't finish until it has the answer.
+  defp end_session(%{pid: pid, conn: conn}, caller, how) do
+    if conn && caller != pid,
+      do: NodeWire.Session.finish_all([pid], how),
+      else: Process.exit(pid, :kill)
+  end
 
   # Only a policy stops retries: a client that gives up stays offline until
   # someone intervenes, even if the cause was temporary.
@@ -200,7 +219,8 @@ defmodule NodeWire.Client do
   defp attempts(s), do: s.attempts
 
   @doc false
-  def terminate(_, s), do: if(s.pid, do: Process.exit(s.pid, :kill))
+  def terminate(_, s), do: end_session(s, nil, :stopped)
+
   @doc false
   def format_status(_), do: %{state: :redacted}
 end

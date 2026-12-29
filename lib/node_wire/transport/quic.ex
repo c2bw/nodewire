@@ -137,6 +137,12 @@ if Code.ensure_loaded?(Quicx) do
     end
 
     @impl true
+    def reload_certs(listener, c) do
+      certs = Keyword.take(c.transport_opts, [:certfile, :keyfile, :cert, :key, :sni_certs])
+      Quicx.reload_certs(listener, certs)
+    end
+
+    @impl true
     def accept(listener) do
       case Quicx.accept(listener, @accept_wait_ms) do
         {:ok, quic} -> {:ok, %__MODULE__{quic: quic}}
