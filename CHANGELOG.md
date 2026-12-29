@@ -23,6 +23,10 @@ public API and behavior; internal refactors are included when they affect users.
 
 - `NodeWire.Server.reload_certs/1` makes new connections use renewed certificate files,
   without closing existing connections. On QUIC, this previously needed a restart.
+- A server that stops tells its clients. `NodeWire.Client.status/1` and
+  `handle_disconnect/3` then give the reason `:server_shutdown` instead of
+  `:transport_closed`, for clients on older versions too. They reconnect as before, unless
+  their `:reconnect_policy` makes `:server_shutdown` permanent, so check that if you set it.
 
 ### Changed
 

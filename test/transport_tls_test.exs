@@ -121,7 +121,13 @@ defmodule NodeWire.TransportTLSTest do
 
   test "a close ends as soon as the peer has closed" do
     {client, server} = connected()
-    peer = Task.async(fn -> TLS.recv_control(client, 1000) && TLS.close(client, nil, 0) end)
+
+    peer =
+      Task.async(fn ->
+        {:ok, "reject", client} = TLS.recv_control(client, 1000)
+        TLS.close(client, nil, 0)
+      end)
+
     {elapsed, :ok} = :timer.tc(fn -> TLS.close(server, "reject", 5000) end, :millisecond)
     assert elapsed < 1000
     Task.await(peer)

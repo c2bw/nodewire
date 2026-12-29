@@ -20,7 +20,8 @@ defmodule NodeWire.Server do
   Returns once the listener starts; peer authentication and readiness happen
   later. Invalid configuration raises. Listener startup failures return errors.
 
-  Stopping the server gives messages already sent about a second to arrive.
+  Stopping the server gives messages already sent about a second to arrive, and tells the
+  clients, which then have the reason `:server_shutdown`.
   """
   @spec start_link(NodeWire.options()) :: Supervisor.on_start()
   def start_link(%NodeWire.Config{} = c),

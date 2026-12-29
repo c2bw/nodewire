@@ -67,7 +67,7 @@ defmodule NodeWire.Server.Listener do
       Process.exit(s.acceptor, :kill)
     end
 
-    NodeWire.Session.finish_all(sessions(s.sessions), :killed)
+    NodeWire.Session.finish_all(sessions(s.sessions), :server_shutdown)
     s.c.transport_module.close_listener(s.listener)
   end
 

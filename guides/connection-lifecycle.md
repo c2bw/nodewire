@@ -57,7 +57,8 @@ The delay starts over once a connection has lasted at least `interval_ms`. Set
 | `:invalid_handshake` | The two sides couldn't understand each other's setup messages |
 | `:server_busy` | The server has reached `max_connections` |
 | `:handshake_timeout`, `:readiness_timeout`, `:heartbeat_timeout` | A deadline passed |
-| `:normal`, `:server_shutdown`, `:protocol_error` | The server closed the connection |
+| `:server_shutdown` | The server is stopping or restarting |
+| `:normal`, `:protocol_error` | The server closed the connection |
 | `:application_rejected` | Your handler returned `{:stop, reason, state}` or refused to connect |
 | A `NodeWire.Error` | A message was rejected or a callback crashed |
 
@@ -75,6 +76,9 @@ reconnect_policy: %{authentication_failed: :permanent, maintenance: :permanent}
   `{:stop, :maintenance, state}`. Reasons not in the policy become
   `:application_rejected`. The other side only sees `:transport_closed`. Messages sent
   before the stop still arrive if they can within about a second.
+
+Clients retry after `:server_shutdown` like after any other reason. Don't make it
+permanent if your server comes back after a deploy, or its agents will stay offline.
 
 After a permanent failure the client process keeps running but stays offline until you
 call `NodeWire.Client.reconnect/1`. `NodeWire.Client.disconnect/1` also stops a client

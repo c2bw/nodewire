@@ -13,8 +13,9 @@ defmodule NodeWire.Session do
 
   @doc """
   Ends sessions once their peers have received what was sent, and kills those that take
-  too long. With `:stopped`, their handlers' `handle_disconnect/3` runs, with `:killed` it
-  doesn't. Returns when all have ended.
+  too long. With `:stopped`, their handlers' `handle_disconnect/3` runs, with `:killed` and
+  `:server_shutdown` it doesn't. The latter also tells the peers. Returns when all have
+  ended.
   """
   def finish_all(pids, how) do
     monitors =
@@ -156,9 +157,15 @@ defmodule NodeWire.Session do
   # connection still has its identity.
   def handle_info({:nw_finish, :stopped}, s), do: stop(:transport_closed, finish(s))
 
-  def handle_info({:nw_finish, :killed}, s) do
+  def handle_info({:nw_finish, how}, s) do
+    # A client that is still negotiating wouldn't understand a CLOSE.
+    s =
+      if how == :server_shutdown and s.negotiated,
+        do: s |> goodbye(how) |> elem(1),
+        else: finish(s)
+
     close_admission(s)
-    {:stop, :normal, s |> finish() |> answer_callers() |> close()}
+    {:stop, :normal, s |> answer_callers() |> close()}
   end
 
   # The client was killed or crashed. A supervisor may already be starting the next one.
