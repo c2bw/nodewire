@@ -19,7 +19,7 @@
 - Keys, payloads and credentials never appear in telemetry, logs, errors or `inspect`.
 - One server uses one transport. Mixed transports are deferred to 0.3; don't add them.
 - `NodeWire.Transport` stays `@moduledoc false`.
-- Defaults: `max_lanes` 16, `max_lane_pending_messages` 256, `max_lane_pending_bytes` and `max_receive_bytes` `max(16_777_216, max_packet_bytes)`, `stream_window` 1 MiB (1_048_576), write piece 256 KiB (262_144), idle lane 1,000 ms, close wait 1,000 ms, `:none` lanes 4, ALPN `"nodewire/1"`.
+- Defaults: `max_lanes` 16, `max_lane_pending_messages` 256, `max_lane_pending_bytes` `max(16_777_216, max_packet_bytes)`, `max_receive_bytes` four times that, `stream_window` 1 MiB (1_048_576), write piece 256 KiB (262_144), idle lane 1,000 ms, close wait 1,000 ms, `:none` lanes 4, ALPN `"nodewire/1"`.
 - Work on branch `pluggable-transports`. Every commit passes `mix format --check-formatted`, `mix compile --warnings-as-errors` and `test/run_parallel.sh`.
 - Never publish to Hex or push without the author asking.
 
@@ -643,7 +643,7 @@ The proxy drops packets once more than 256 KiB is queued, so congestion control 
 
 A raw `Quicx` client completes a valid handshake, then does one of the following. In each case the server closes only that connection, and another client keeps working: more lanes than `max_lanes`; a frame record of 4 GB; a repeated lane number; DONE for a lane never opened; an unknown record type; resetting a lane.
 
-"an impossible SYNC costs bounded memory": the client sends SYNC 1000, then default frames for 2 s. The server session's `Inbound.buffered_bytes/1` stays at or below `max_receive_bytes` plus 64 KiB per stream, heartbeats still count, and no later default message is delivered.
+"an impossible SYNC costs bounded memory": the client sends SYNC 1000, then default frames for 2 s. The server session's `Inbound.buffered_bytes/1` stays at or below `max_receive_bytes` plus `max_packet_bytes` plus 64 KiB per stream, heartbeats still count, and no later default message is delivered.
 
 - [ ] **Step 3: Run, fix and commit**
 

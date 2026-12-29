@@ -6,7 +6,6 @@ defmodule NodeWire.Transport.QUIC.Outbound do
 
   @none_lanes 4
 
-  @type lane :: :default | :none | {atom(), :unkeyed | {:key, term()}}
   @type target :: :default | pos_integer()
   @type command ::
           {:open, pos_integer()}
@@ -46,7 +45,7 @@ defmodule NodeWire.Transport.QUIC.Outbound do
       lanes: %{default: new_lane(:default, {0, 0}, :queue.new())}
     }
 
-  @spec send(t(), lane(), reference(), binary()) :: {[command()], t()}
+  @spec send(t(), NodeWire.Transport.lane(), reference(), binary()) :: {[command()], t()}
   def send(s, lane, ref, frame), do: s |> submit({:send, lane, ref, frame}) |> flush()
 
   @spec ordering_point(t(), :enter | :leave) :: {[command()], t()}
