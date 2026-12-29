@@ -70,9 +70,8 @@ defmodule NodeWire.Server.Listener do
         refused(s, reason)
         accept(s, nil)
 
-      {:error, :closed} ->
-        :ok
-
+      # Also when the listener is closed. The supervisor then replaces it. In a normal stop,
+      # this process has gone before the listener closes, or nobody notices its exit.
       _ ->
         exit(:accept_failed)
     end

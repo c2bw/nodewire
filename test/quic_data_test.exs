@@ -134,7 +134,11 @@ defmodule NodeWire.QuicDataTest do
     {:ok, control} = Quicx.open_stream(client, :bidi)
     preface = Record.encode(:preface, Keyword.get(opts, :max_lanes, 16))
     :ok = Quicx.send(control, [preface, Record.encode(:frame, "hello")])
-    accept = IO.iodata_to_binary([Record.encode(:preface, 16), Record.encode(:frame, "accept")])
+    own_lanes = get_in(opts, [:config, :limits, :max_lanes]) || 16
+
+    accept =
+      IO.iodata_to_binary([Record.encode(:preface, own_lanes), Record.encode(:frame, "accept")])
+
     assert read(control, byte_size(accept)) == accept
     hold(control)
     %{conn: client, control: control, server: server}
@@ -364,12 +368,132 @@ defmodule NodeWire.QuicDataTest do
     assert receive_frames(:server, 1) == ["1"]
   end
 
-  test "a write without progress fails" do
+  test "writes to a peer that reads nothing fail, whatever else is sent" do
+    %{conn: raw, control: control, server: server} = raw(config: [send_timeout_ms: 500])
+    started = System.monotonic_time(:millisecond)
+    ref = send_message(server, :default, :binary.copy("a", 3_000_000))
+    {:ok, stream} = Quicx.accept_stream(raw)
+    hold(stream)
+
+    # Small messages on other lanes until then would be progress, but heartbeats aren't.
+    heartbeats =
+      Task.async(fn ->
+        for _ <- 1..30 do
+          Quicx.send(control, Record.encode(:frame, "heartbeat"))
+
+          run(server, fn conn ->
+            {:ok, conn} = QUIC.send_control(conn, "heartbeat")
+            conn
+          end)
+
+          Process.sleep(20)
+        end
+      end)
+
+    assert_receive {:server, {:send_failed, ^ref}}, 1500
+    assert (System.monotonic_time(:millisecond) - started) in 500..900
+    Task.await(heartbeats)
+  end
+
+  test "a callback that takes longer than the time limit doesn't fail a write" do
     %{conn: raw, server: server} = raw(config: [send_timeout_ms: 200])
     ref = send_message(server, :default, :binary.copy("a", 3_000_000))
     {:ok, stream} = Quicx.accept_stream(raw)
     hold(stream)
-    assert_receive {:server, {:send_failed, ^ref}}, 1500
+    # The window is full by then.
+    Process.sleep(100)
+
+    run(server, fn conn ->
+      Process.sleep(500)
+      conn
+    end)
+
+    Process.sleep(450)
+    read(stream, 3_000_000)
+    assert_receive {:server, {:sent, ^ref}}, 1000
+  end
+
+  test "opens no more lanes than either side allows" do
+    %{server: server} = raw(max_lanes: 16, config: [limits: [max_lanes: 2]])
+    for n <- 1..5, do: send_message(server, files(n), "1")
+    assert Enum.sort(call(server, &{Map.keys(&1.lanes), &1})) == [1, 2, :default]
+  end
+
+  test "frames that arrived before the peer closed are delivered in order, then its loss" do
+    %{conn: raw, server: server} = raw()
+    run(server, &Map.put(&1, :demand, false))
+
+    default = [lane(0, ["1", "2"]), Record.encode(:sync, 2), Record.encode(:frame, "5")]
+    # Finished, except for the last, whose message is cut off
+    for {data, fin} <- [
+          {default, true},
+          {lane(1, ["3"], 2), true},
+          {lane(2, ["4"], 2), true},
+          {[lane(3, ["6"], 3), <<1, 100::32, "cut">>], false}
+        ] do
+      {:ok, stream} = Quicx.open_stream(raw, :uni)
+      :ok = Quicx.send(stream, data, fin: fin)
+      hold(stream)
+    end
+
+    Process.sleep(200)
+    :ok = Quicx.close(raw)
+    Process.sleep(200)
+    ref = send_message(server, :default, "too late")
+    run(server, &QUIC.next/1)
+
+    frames = receive_frames(:server, 6)
+    assert Enum.at(frames, 0) == "1"
+    assert Enum.at(frames, 1) == "2"
+    assert Enum.sort(Enum.slice(frames, 2, 2)) == ["3", "4"]
+    assert Enum.slice(frames, 4, 2) == ["5", "6"]
+    assert_receive {:server, {:send_failed, ^ref}}, 1000
+    assert_receive {:server, {:closed, :transport_closed}}, 1000
+
+    # Later messages don't report it again.
+    quic = call(server, &{&1.quic, &1})
+    send(server, {:nodewire_quic, quic, :wake})
+    refute_receive {:server, _}, 100
+  end
+
+  test "a flood of messages can't prolong a close or a wait" do
+    for action <- [&QUIC.close(&1, "close", 500), &QUIC.await/1] do
+      %{server: server} = raw(max_lanes: 1, config: [send_timeout_ms: 500])
+      first = send_message(server, files("a"), "1")
+      assert_receive {:server, {:sent, ^first}}, 1000
+      # Waits for a DONE that never comes.
+      send_message(server, files("b"), "2")
+      quic = call(server, &{&1.quic, &1})
+
+      until = System.monotonic_time(:millisecond) + 2_000
+      floods = for _ <- 1..4, do: Task.async(fn -> flood(server, quic, until) end)
+      test = self()
+
+      run(server, fn conn ->
+        {elapsed, _} = :timer.tc(fn -> action.(conn) end, :millisecond)
+        send(test, {:took, elapsed})
+        conn
+      end)
+
+      assert_receive {:took, elapsed}, 10_000
+      assert elapsed in 450..900
+      Process.unlink(server)
+      Process.exit(server, :kill)
+      Task.await_many(floods)
+    end
+  end
+
+  # Keeps messages of a kind that the adapter handles queued.
+  defp flood(pid, quic, until) do
+    case Process.info(pid, :message_queue_len) do
+      {_, queued} when queued < 20_000 ->
+        for _ <- 1..1_000, do: send(pid, {:nodewire_quic, quic, :wake})
+
+      _ ->
+        :ok
+    end
+
+    if System.monotonic_time(:millisecond) < until, do: flood(pid, quic, until)
   end
 
   describe "await/1" do
@@ -480,7 +604,7 @@ defmodule NodeWire.QuicDataTest do
       end)
 
       await(server)
-      assert_receive {:awaited, elapsed, [{:send_failed, _}]}, 1000
+      assert_receive {:awaited, elapsed, [{:send_failed, _}, {:closed, :transport_closed}]}, 1000
       assert elapsed < 100
       Quicx.close(raw)
     end

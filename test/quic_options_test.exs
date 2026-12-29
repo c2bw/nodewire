@@ -98,12 +98,8 @@ defmodule NodeWire.QuicOptionsTest do
       max_uni_streams: 602
     )
 
-    # quicx allows 65,535 streams.
-    assert_values(with_lanes(client(), 32_766, stream_window: 1024), max_uni_streams: 65_534)
-
-    assert_raise ArgumentError, ~r/:max_lanes/, fn ->
-      with_lanes(client(), 32_767, stream_window: 1024)
-    end
+    # The most that the limits allow
+    assert_values(with_lanes(client(), 1024, stream_window: 1024), max_uni_streams: 2050)
   end
 
   test "invalid windows are refused" do
