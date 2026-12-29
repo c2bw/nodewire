@@ -246,8 +246,11 @@ Both can have the same port number, because TCP and UDP ports are separate.
   works as before. An agent that changes its transport is refused as a
   `:duplicate_identity` until its old connection has ended.
 - **Options** outside `transport` apply to both, but defaults that differ, such as that of
-  `send_timeout_ms`, still do. `max_connections` is the total for both. `max_handshakes`
-  applies to each, so that many new connections on one don't hold up the other.
+  `send_timeout_ms`, still do. `max_connections` is the total for both, and `max_handshakes`
+  applies to each.
+- **Clients that never log in** count toward `max_connections` until they time out. With the
+  defaults, enough of them on one transport can fill the server for both. To always leave
+  room for the other, set `max_handshakes` below `max_connections`.
 - **If one fails**, for example because its port was taken, agents on the other stay
   connected. The server tries again every 2 seconds and logs a warning. When it starts,
   both must work.
