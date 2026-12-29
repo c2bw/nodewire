@@ -140,7 +140,9 @@ defmodule NodeWire.Config do
              ),
            do: raise(ArgumentError, "invalid reconnect configuration")
 
-    send_timeout = Keyword.get(opts, :send_timeout_ms, 5000)
+    # Lanes share the link, and the peer allows more data on each only in steps.
+    default_send_timeout = if transport_module.multi_lane?(), do: 15_000, else: 5000
+    send_timeout = Keyword.get(opts, :send_timeout_ms, default_send_timeout)
 
     deadlines = [
       Keyword.get(handshake, :timeout_ms, 10_000),

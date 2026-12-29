@@ -237,7 +237,7 @@ defmodule NodeWire.QuicLifecycleTest do
   end
 
   test "a slow link doesn't fail a large message" do
-    # 40 KB/s and the default time limit of 5 s, with everything eight times as fast
+    # 40 KB/s and a time limit of 5 s, with everything eight times as fast
     link = [bytes_per_second: 320_000, queue_bytes: 32_768]
     {_, port} = TestUdpProxy.start(Server.port(server()), link)
     client = client(port, send_timeout_ms: 625)

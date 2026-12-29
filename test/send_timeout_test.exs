@@ -52,6 +52,35 @@ defmodule NodeWire.SendTimeoutTest do
     assert {:error, {:outcome_unknown, :write_failed}} in results
   end
 
+  test "the default is longer where many lanes share the link" do
+    files = [certfile: "server.pem", keyfile: "server.key"]
+
+    for {transport, default} <- [
+          {{:tls, [host: "localhost", port: 1]}, 5_000},
+          {{:quic, [host: "localhost", port: 1]}, 15_000},
+          {{NodeWire.TestTransport, [host: "test", port: 1]}, 15_000}
+        ],
+        role <- [:client, :server] do
+      {name, address} = transport
+      options = if role == :server and name == :quic, do: files, else: []
+      extra = [transport: {name, address ++ [options: options]}]
+
+      build = fn extra ->
+        opts =
+          if role == :client,
+            do: TestTLS.client_opts(self(), 1, extra),
+            else: TestTLS.server_opts(self(), extra)
+
+        Config.build(opts, role).send_timeout
+      end
+
+      assert build.(extra) == default
+
+      for ms <- [1, 5_000, 15_000, 60_000],
+          do: assert(build.([send_timeout_ms: ms] ++ extra) == ms)
+    end
+  end
+
   test "send_timeout_ms defaults to 5,000 and must be a positive integer" do
     for role <- [:client, :server] do
       base =
