@@ -80,6 +80,8 @@ defmodule NodeWire.TestTransport do
   def resume(owner, lane), do: control(owner, {:resume, lane})
   # Fails the lane's oldest write, reporting `before` ahead of it in the same event list.
   def fail(owner, lane, before \\ []), do: control(owner, {:fail, lane, before})
+  # Reports the given events, as if the network had caused them.
+  def report(owner, events), do: control(owner, {:report, events})
   def queued(owner, lane), do: control(owner, {:queued, lane})
   def calls(owner), do: control(owner, :calls)
 
@@ -235,6 +237,8 @@ defmodule NodeWire.TestTransport do
     {[{ref, _}], conn} = get_and_update_in(conn.queues[lane], &Enum.split(&1, 1))
     {:ok, before ++ [{:send_failed, ref}], conn}
   end
+
+  defp handle_control({:report, events}, conn), do: {:ok, events, conn}
 
   defp handle_control({:queued, lane}, conn),
     do: {length(Map.get(conn.queues, lane, [])), [], conn}

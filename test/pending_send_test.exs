@@ -5,6 +5,8 @@ defmodule NodeWire.PendingSendHandler do
   def handshake_data(_, s), do: {:ok, %{}, s}
   def validate_message(_, payload, _, _), do: {:ok, payload}
 
+  def handle_message({:job, {:actions, actions}}, _, s), do: {:noreply, s, actions}
+
   def handle_message(message, conn, s) do
     send(s.test, {:got, conn.role, message})
     {:noreply, s}
@@ -20,6 +22,11 @@ defmodule NodeWire.PendingSendHandler do
   end
 
   def handle_info({:actions, actions}, _, s), do: {:noreply, s, actions}
+
+  def handle_info(message, _, s) do
+    send(s.test, {:info, message})
+    {:noreply, s}
+  end
 end
 
 defmodule NodeWire.PendingSendTest do
@@ -62,6 +69,17 @@ defmodule NodeWire.PendingSendTest do
     eventually(fn -> TestTransport.queued(owner, @files) == queued + 1 end)
     task
   end
+
+  defp chunks(range), do: for(n <- range, do: {:send, {:chunk, n}})
+
+  # Returns once a handler's sends are waiting for their lane to drain.
+  defp blocked(%{owner: owner, client_conn: conn}, actions, queued) do
+    TestTransport.stall(owner, @files)
+    :ok = Connection.notify(conn, {:actions, actions})
+    eventually(fn -> TestTransport.queued(owner, @files) == queued end)
+  end
+
+  defp frame(message), do: elem(NodeWire.OrderedProtocol.encode(message), 1)
 
   defp eventually(fun, attempts \\ 200) do
     cond do
@@ -223,6 +241,98 @@ defmodule NodeWire.PendingSendTest do
     :ok = Connection.notify(conn, {:actions, [{:send, {:chunk, 3}}]})
     eventually(fn -> TestTransport.queued(owner, @files) == 1 end)
     TestTransport.fail(owner, @files)
+    assert reason(client) == :transport_closed
+  end
+
+  test "a stalled lane refuses callers at its own limit" do
+    %{client: client, owner: owner} = pair = pair(limits: [max_lane_pending_messages: 1])
+    TestTransport.stall(owner, @files)
+    task = stalled_send(pair, {:chunk, 1})
+    assert Client.send(client, {:chunk, 2}) == {:error, :busy}
+    assert Client.send(client, {:chunk, 3}, key: "other") == :ok
+    assert Client.send(client, {:job, 4}) == :ok
+    TestTransport.resume(owner, @files)
+    assert Task.await(task) == :ok
+    eventually(fn -> Client.send(client, {:chunk, 5}) == :ok end)
+  end
+
+  test "handler sends stop at the lane limit" do
+    %{owner: owner, client_conn: conn} = pair = pair(limits: [max_lane_pending_messages: 2])
+    blocked(pair, chunks(1..5), 3)
+    notify = Task.async(fn -> Connection.notify(conn, :later) end)
+    refute_receive {:info, :later}, 100
+    assert TestTransport.queued(owner, @files) == 3
+
+    TestTransport.resume(owner, @files)
+    for n <- 1..5, do: assert_receive({:got, :server, {:chunk, ^n}}, 1000)
+    assert_receive {:info, :later}, 1000
+    assert Task.await(notify) == :ok
+  end
+
+  test "handler sends stop at the lane's byte limit" do
+    limits = [max_lane_pending_bytes: 1500]
+    %{owner: owner} = pair = pair(limits: limits)
+    payload = String.duplicate("x", 1000)
+    blocked(pair, for(_ <- 1..3, do: {:send, {:chunk, payload}}), 2)
+    Process.sleep(50)
+    assert TestTransport.queued(owner, @files) == 2
+    TestTransport.resume(owner, @files)
+    for _ <- 1..3, do: assert_receive({:got, :server, {:chunk, ^payload}}, 1000)
+  end
+
+  test "only the full lane's own handler sends are waited for" do
+    %{owner: owner, client_conn: conn} = pair = pair(limits: [max_lane_pending_messages: 1])
+    TestTransport.stall(owner, @files)
+    task = stalled_send(pair, {:chunk, 1})
+    actions = chunks(2..2) ++ [{:send, {:job, 3}}, {:send, {:job, 4}}]
+    :ok = Connection.notify(conn, {:actions, actions})
+    assert_receive {:got, :server, {:job, 4}}, 1000
+    TestTransport.resume(owner, @files)
+    assert Task.await(task) == :ok
+  end
+
+  test "frames that arrive while a handler waits are handled afterwards, in order" do
+    %{owner: owner, conn: server_conn} = pair = pair(limits: [max_lane_pending_messages: 1])
+    blocked(pair, chunks(1..3) ++ [{:send, {:job, 4}}], 2)
+
+    # The first replies when handled, so its sends must follow the waiting callback's.
+    reply = {:job, {:actions, [{:send, {:job, 5}}]}}
+    TestTransport.report(owner, [{:frame, frame(reply)}, {:frame, frame({:job, 6})}])
+    assert Connection.send(server_conn, {:job, 7}, []) == :ok
+    refute_receive {:got, _, _}, 100
+
+    TestTransport.resume(owner, @files)
+
+    for expected <- [4, 5] do
+      assert_receive {:got, :server, {:job, n}}, 1000
+      assert n == expected
+    end
+
+    for expected <- [6, 7] do
+      assert_receive {:got, :client, {:job, n}}, 1000
+      assert n == expected
+    end
+  end
+
+  test "losing the connection or a write ends a handler's wait" do
+    for lose <- [
+          fn pair -> Process.exit(pair.conn.owner, :kill) end,
+          fn pair -> TestTransport.fail(pair.owner, @files) end
+        ] do
+      %{client: client} = pair = pair(limits: [max_lane_pending_messages: 1])
+      blocked(pair, chunks(1..3), 2)
+      lose.(pair)
+      assert reason(client) == :transport_closed
+      stop_supervised!(Client)
+      stop_supervised!(Server)
+    end
+  end
+
+  test "a handler doesn't wait past events reported along with its message" do
+    %{client: client, owner: owner} = pair(limits: [max_lane_pending_messages: 1])
+    TestTransport.stall(owner, @files)
+    message = {:job, {:actions, chunks(1..3)}}
+    TestTransport.report(owner, [{:frame, frame(message)}, {:closed, :transport_closed}])
     assert reason(client) == :transport_closed
   end
 

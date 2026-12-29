@@ -42,6 +42,19 @@ defmodule NodeWire.Config do
   ]
   @client_options [:reconnect, :reconnect_policy, :tcp_user_timeout_ms]
   @server_options [:lifecycle_observer]
+  @limits [
+    :max_packet_bytes,
+    :max_handshake_packet_bytes,
+    :max_control_packet_bytes,
+    :max_connections,
+    :max_handshakes,
+    :max_pending_messages,
+    :max_pending_bytes,
+    :max_lane_pending_messages,
+    :max_lane_pending_bytes,
+    :max_lanes,
+    :max_receive_bytes
+  ]
 
   def build(opts, role) do
     check_options!(opts, role)
@@ -89,25 +102,7 @@ defmodule NodeWire.Config do
     {transport_module, transport} = NodeWire.Transport.resolve!(Keyword.fetch!(opts, :transport))
     check_keys!(transport, [:host, :port, :options], "transport options")
 
-    overrides = Keyword.get(opts, :limits, [])
-    packet_bytes = Keyword.get(overrides, :max_packet_bytes, 16_777_216)
-
-    defaults = [
-      max_packet_bytes: packet_bytes,
-      max_handshake_packet_bytes: 16_384,
-      max_control_packet_bytes: 16_384,
-      max_connections: 1024,
-      max_handshakes: 1024,
-      max_pending_messages: 256,
-      # Follow a raised packet limit, so messages it allows can also be queued.
-      max_pending_bytes: max(16_777_216, packet_bytes)
-    ]
-
-    check_keys!(overrides, Keyword.keys(defaults), "limits")
-    limits = Keyword.merge(defaults, overrides)
-
-    unless Enum.all?(limits, fn {_, n} -> is_integer(n) and n > 0 end),
-      do: raise(ArgumentError, "invalid limits")
+    limits = limits!(Keyword.get(opts, :limits, []), transport_module.multi_lane?())
 
     hb =
       Keyword.merge(
@@ -187,6 +182,67 @@ defmodule NodeWire.Config do
     }
 
     %{config | transport_opts: transport_module.validate!(transport, config)}
+  end
+
+  defp limits!(overrides, multi_lane?) do
+    check_keys!(overrides, @limits, "limits")
+
+    unless Enum.all?(overrides, fn {_, n} -> is_integer(n) and n > 0 end) and
+             Keyword.get(overrides, :max_lanes, 1) <= 1024,
+           do: raise(ArgumentError, "invalid limits")
+
+    packet_bytes = Keyword.get(overrides, :max_packet_bytes, 16_777_216)
+    # Follow a raised packet limit, so messages it allows can also be queued.
+    queue_bytes = max(16_777_216, packet_bytes)
+
+    {lane_messages, messages} =
+      pending(
+        multi_lane?,
+        overrides[:max_lane_pending_messages],
+        overrides[:max_pending_messages],
+        256
+      )
+
+    {lane_bytes, bytes} =
+      pending(
+        multi_lane?,
+        overrides[:max_lane_pending_bytes],
+        overrides[:max_pending_bytes],
+        queue_bytes
+      )
+
+    defaults = [
+      max_packet_bytes: packet_bytes,
+      max_handshake_packet_bytes: 16_384,
+      max_control_packet_bytes: 16_384,
+      max_connections: 1024,
+      max_handshakes: 1024,
+      max_pending_messages: messages,
+      max_pending_bytes: bytes,
+      max_lane_pending_messages: lane_messages,
+      max_lane_pending_bytes: lane_bytes,
+      max_lanes: 16,
+      max_receive_bytes: 4 * queue_bytes
+    ]
+
+    limits = Keyword.merge(defaults, overrides)
+
+    if limits[:max_receive_bytes] < packet_bytes,
+      do: raise(ArgumentError, "max_receive_bytes must be at least max_packet_bytes")
+
+    limits
+  end
+
+  # One lane's limit and the total for the connection.
+  defp pending(true, lane, total, default) do
+    lane = lane || default
+    {lane, total || 4 * lane}
+  end
+
+  # Without separate lanes, a total the user raised must not be cut short by the lane's default.
+  defp pending(false, lane, total, default) do
+    total = total || default
+    {lane || max(default, total), total}
   end
 
   defp check_options!(opts, role) do

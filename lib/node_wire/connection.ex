@@ -19,12 +19,12 @@ defmodule NodeWire.Connection do
   def notify(conn, message, opts \\ [])
 
   def notify(%NodeWire.Conn{} = conn, message, opts) do
-    request(conn, {:notify, conn.id, message}, opts)
+    request(conn, :notify, {:notify, conn.id, message}, opts)
   end
 
   @doc false
   def send(%NodeWire.Conn{} = conn, message, opts),
-    do: request(conn, {:send, message, opts}, opts)
+    do: request(conn, lane(conn, message, opts), {:send, message, opts}, opts)
 
   # Retain the original owner-PID interface. Only a small lookup is queued
   # before admission; application payloads stay in the caller until accepted.
@@ -37,10 +37,20 @@ defmodule NodeWire.Connection do
     :exit, _ -> {:error, :not_connected}
   end
 
-  defp request(conn, request, opts) do
+  # The session reports refused keys and invalid messages.
+  defp lane(%{protocol: protocol}, {name, _}, opts) when protocol != nil do
+    case NodeWire.Protocol.lane(protocol, name, opts) do
+      {:ok, lane} -> lane
+      _ -> :default
+    end
+  end
+
+  defp lane(_, _, _), do: :default
+
+  defp request(conn, lane, request, opts) do
     bytes = :erlang.external_size(request)
 
-    case NodeWire.Admission.checkout(conn.admission, bytes) do
+    case NodeWire.Admission.checkout(conn.admission, lane, bytes) do
       {:ok, token, measurements} ->
         NodeWire.Events.emit(:admission_accepted, conn, nil, measurements)
         started = System.monotonic_time()
