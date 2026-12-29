@@ -19,9 +19,9 @@ defmodule NodeWire.QuicIsolationTest do
 
   @names [:job, :chunk, :metric]
   @slow [bytes_per_second: 4_000_000, delay_ms: 10]
-  # Far more often than the server gives up.
+  # Far more often than the server gives up, even on a busy machine.
   @heartbeat [send_interval_ms: 200]
-  @impatient [receive_timeout_ms: 1_000]
+  @impatient [receive_timeout_ms: 3_000]
 
   defp opts(extra) do
     policy = %{incoming: @names, outgoing: @names, next: []}
@@ -63,7 +63,12 @@ defmodule NodeWire.QuicIsolationTest do
           do: {:send, {type, {name, :binary.copy("x", bytes)}}, opts}
 
     started = now()
-    :ok = Connection.notify(conn, {:actions, actions})
+
+    with {:error, _} = error <- Connection.notify(conn, {:actions, actions}) do
+      assert_receive {:nodewire, :disconnected, _, reason}, 1_000, inspect(error)
+      flunk("disconnected: #{inspect(reason)}")
+    end
+
     started
   end
 
@@ -94,7 +99,7 @@ defmodule NodeWire.QuicIsolationTest do
       end
 
     {16_000_000, finished} = await(:server, :large, 30_000)
-    # The link can't be faster, so the heartbeats were needed.
+    # The link can't be faster, so the heartbeats were needed: the server waits 3 s.
     assert finished - started > 3_500
 
     delays =
@@ -162,11 +167,11 @@ defmodule NodeWire.QuicIsolationTest do
     eventually(fn -> received_bytes(server) >= 16 * 1_048_576 end)
 
     # More than the default lane's window, so its credit must keep coming back, and for
-    # twice as long as the server waits for a heartbeat.
+    # longer than the server waits for a heartbeat.
     for n <- 17..36 do
       send_all(client, [{:job, n, 100_000, []}])
       await(:server, n, 5_000)
-      Process.sleep(100)
+      Process.sleep(200)
     end
 
     refute_received {:got, _, _, _, _}

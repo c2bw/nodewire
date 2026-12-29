@@ -170,6 +170,32 @@ defmodule NodeWire.QuicHostileTest do
     assert_closed(ctx, hostile, :invalid_frame)
   end
 
+  test "DONE for a lane that is still open" do
+    ctx = start()
+    hostile = hostile(ctx)
+    # More than the lane's window, so it stays open.
+    data = :binary.copy("x", 3_000_000)
+    sending = Task.async(fn -> Server.send(ctx.server, "hostile", {:chunk, data}, key: "a") end)
+    # The default lane, then lane 1
+    for _ <- 1..2 do
+      assert {:ok, stream} = Quicx.accept_stream(hostile.quic, 5_000)
+      hold(stream)
+    end
+
+    :ok = Quicx.send(hostile.control, Record.encode(:done, 1))
+    assert_closed(ctx, hostile, :invalid_frame)
+    assert Task.await(sending) == {:error, {:outcome_unknown, :connection_lost}}
+  end
+
+  test "a lane finished in the middle of a frame" do
+    ctx = start()
+    hostile = hostile(ctx)
+    data = IO.iodata_to_binary(chunk("a"))
+    stream = open(hostile.quic, [lane(1), binary_part(data, 0, byte_size(data) - 1)])
+    :ok = Quicx.finish(stream)
+    assert_closed(ctx, hostile, :invalid_frame)
+  end
+
   test "an unknown record type" do
     ctx = start()
 
@@ -195,7 +221,7 @@ defmodule NodeWire.QuicHostileTest do
 
   test "an impossible SYNC costs bounded memory" do
     limits = [max_packet_bytes: 1_000_000, max_receive_bytes: 2_000_000]
-    ctx = start(limits: limits, heartbeat: [receive_timeout_ms: 1_000])
+    ctx = start(limits: limits, heartbeat: [receive_timeout_ms: 3_000])
 
     # Each writes far more than the server may hold.
     large = IO.iodata_to_binary(job(:binary.copy("x", 999_900)))
@@ -214,20 +240,21 @@ defmodule NodeWire.QuicHostileTest do
     hostile =
       for {name, {default, lanes}} <- attacks do
         hostile = hostile(ctx, "#{name}")
+        beating = spawn_link(fn -> beat(hostile.control) end)
         blocked = write(hostile.default, [Record.encode(:sync, 1000), default])
 
         for n <- 1..16,
             {barrier, data} <- List.wrap(lanes),
             do: hostile.quic |> open(lane(n, barrier)) |> write(data)
 
-        {hostile, if(lanes, do: 17, else: 1), blocked}
+        {hostile, if(lanes, do: 17, else: 1), blocked, beating}
       end
 
-    for _ <- 1..20 do
+    # Longer than the server waits for a heartbeat
+    for _ <- 1..35 do
       Process.sleep(100)
 
-      for {%{conn: %{owner: session}} = hostile, streams, _} <- hostile do
-        :ok = Quicx.send(hostile.control, Record.encode(:frame, Control.encode(:heartbeat, nil)))
+      for {%{conn: %{owner: session}}, streams, _, _} <- hostile do
         inbound = :sys.get_state(session).link.inbound
         assert Inbound.buffered_bytes(inbound) <= 3_000_000 + streams * 65_536
 
@@ -237,7 +264,7 @@ defmodule NodeWire.QuicHostileTest do
       end
     end
 
-    for {%{conn: %{id: id, identity: name}}, _, blocked} <- hostile do
+    for {%{conn: %{id: id, identity: name}}, _, blocked, _} <- hostile do
       assert {:ok, %{id: ^id}} = Server.connection(ctx.server, name)
       refute_received {:quicx_reply, ^blocked, _}
       refute_received {:got, :server, ^name, _}
@@ -246,7 +273,19 @@ defmodule NodeWire.QuicHostileTest do
     assert_honest(ctx)
 
     # Only the heartbeats kept them open.
-    for {hostile, _, _} <- hostile, do: assert_closed(ctx, hostile, :heartbeat_timeout)
+    for {_, _, _, beating} <- hostile, do: send(beating, :stop)
+    for {hostile, _, _, _} <- hostile, do: assert_closed(ctx, hostile, :heartbeat_timeout)
+  end
+
+  # Sends heartbeats however busy the test is.
+  defp beat(control) do
+    Quicx.send(control, Record.encode(:frame, Control.encode(:heartbeat, nil)))
+
+    receive do
+      :stop -> :ok
+    after
+      200 -> beat(control)
+    end
   end
 
   defp write(stream, data) do
