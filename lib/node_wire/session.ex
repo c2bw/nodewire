@@ -58,7 +58,7 @@ defmodule NodeWire.Session do
 
           case client_handshake(s) do
             {:ok, s} -> {:noreply, s, {:continue, :events}}
-            {:error, r, s} -> stop(r, fail(s))
+            {:error, r, s} -> stop(r, s)
           end
 
         {:error, reason} ->
@@ -78,7 +78,7 @@ defmodule NodeWire.Session do
           {:reply, :ok, s, {:continue, :events}}
 
         {:error, r, s} ->
-          {:stop, :normal, {:error, r}, cleanup(r, rejection(fail(s), r))}
+          {:stop, :normal, {:error, r}, cleanup(r, rejection(s, r))}
       end
     end)
   end
@@ -158,7 +158,7 @@ defmodule NodeWire.Session do
 
         {:error, r, s} ->
           NodeWire.Events.emit(:frame_rejected, s.conn, NodeWire.Events.reason(r))
-          stop(r, fail(s))
+          stop(r, s)
       end
     end)
   end
@@ -166,7 +166,7 @@ defmodule NodeWire.Session do
   defp events(%{events: [event | rest]} = s) do
     case notice(%{s | events: rest}, event) do
       {:ok, s} -> events(s)
-      {:error, r, s} -> stop(r, fail(s))
+      {:error, r, s} -> stop(r, s)
     end
   end
 
@@ -224,7 +224,7 @@ defmodule NodeWire.Session do
     guarded(s, fn ->
       case callback(s, :handle_info, [message, s.conn, s.app]) do
         {:ok, s} -> {:noreply, s, {:continue, :events}}
-        {:error, r, s} -> stop(r, fail(s))
+        {:error, r, s} -> stop(r, s)
       end
     end)
   end
@@ -920,6 +920,8 @@ defmodule NodeWire.Session do
   end
 
   defp cleanup(r, s) do
+    s = fail(s)
+
     if not s.negotiated,
       do: NodeWire.Events.emit(:handshake_rejected, s.conn, NodeWire.Events.reason(r))
 

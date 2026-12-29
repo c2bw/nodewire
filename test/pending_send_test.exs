@@ -5,6 +5,8 @@ defmodule NodeWire.PendingSendHandler do
   def handshake_data(_, s), do: {:ok, %{}, s}
   def validate_message(_, payload, _, _), do: {:ok, payload}
 
+  def handle_message({:job, :crash}, _, _), do: raise("secret exception")
+
   def handle_message({:job, {:actions, actions}}, _, s), do: {:noreply, s, actions}
 
   def handle_message(message, conn, s) do
@@ -212,6 +214,21 @@ defmodule NodeWire.PendingSendTest do
       stop_supervised!(Client)
       stop_supervised!(Server)
     end
+  end
+
+  test "a failure reported with a frame that crashes the handler is still told apart" do
+    %{client: client, owner: owner} = pair = pair()
+    TestTransport.stall(owner, @files)
+    tasks = for n <- 1..2, do: stalled_send(pair, {:chunk, n})
+    TestTransport.fail(owner, @files, [{:frame, frame({:job, :crash})}])
+    assert Task.await_many(tasks) == [@write_failed, @lost]
+    assert %NodeWire.Error{stage: :callback, code: :handle_message} = reason(client)
+  end
+
+  test "an empty tuple reaches the handler" do
+    %{client_conn: conn} = pair()
+    send(conn.owner, {})
+    assert_receive {:info, {}}, 1000
   end
 
   test "a crash in handle_sent is ambiguous" do

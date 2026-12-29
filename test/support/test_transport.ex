@@ -246,7 +246,8 @@ defmodule NodeWire.TestTransport do
   defp handle_control(:calls, conn), do: {Enum.reverse(conn.calls), [], conn}
 
   @impl true
-  def own_message?(message), do: is_tuple(message) and elem(message, 0) == __MODULE__
+  def own_message?(message) when elem(message, 0) == __MODULE__, do: true
+  def own_message?(_), do: false
 
   @impl true
   def await(conn) do
@@ -260,6 +261,7 @@ defmodule NodeWire.TestTransport do
     end
   end
 
+  # Only recorded, so tests here prove nothing about ordering across phases.
   @impl true
   def ordering_point(conn, point), do: record(conn, {:ordering_point, point})
 
