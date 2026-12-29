@@ -1,5 +1,6 @@
 defmodule NodeWire.LifecycleTest do
   use ExUnit.Case
+  @moduletag :shared
   alias NodeWire.{Client, Connection, Server, TestTLS}
   defp server(opts \\ []), do: start_supervised!({Server, TestTLS.server_opts(self(), opts)})
 
@@ -71,11 +72,11 @@ defmodule NodeWire.LifecycleTest do
   test "hostname mismatch prevents application credentials callback" do
     server = server()
 
+    {name, transport} = TestTLS.transport(:client, Server.port(server))
+
     options =
       TestTLS.client_opts(self(), Server.port(server),
-        transport:
-          {:tls,
-           [host: "127.0.0.1", port: Server.port(server), options: TestTLS.client_options()]}
+        transport: {name, Keyword.put(transport, :host, "127.0.0.1")}
       )
 
     client = start_supervised!({Client, options})
@@ -89,11 +90,13 @@ defmodule NodeWire.LifecycleTest do
     client(server)
     assert_receive {:nodewire, :ready, conn, nil}, 2000
 
-    for message <- [
-          {:ssl, :fake, :fake},
-          {:ssl_closed, :fake},
-          {:nw_timer, :readiness, make_ref()}
-        ] do
+    fakes =
+      case TestTLS.name() do
+        :tls -> [{:ssl, :fake, :fake}, {:ssl_closed, :fake}]
+        :quic -> [{:quicx, :fake, :fake}, {:quicx_reply, :fake, :fake}]
+      end
+
+    for message <- [{:nw_timer, :readiness, make_ref()} | fakes] do
       assert :ok = Connection.notify(conn, message)
     end
 
@@ -125,18 +128,8 @@ defmodule NodeWire.LifecycleTest do
   end
 
   test "expired server identity is rejected" do
-    server =
-      server(
-        transport:
-          {:tls,
-           [
-             port: 0,
-             options: [
-               certfile: ~c"test/fixtures/expired.pem",
-               keyfile: ~c"test/fixtures/server.key"
-             ]
-           ]}
-      )
+    expired = TestTLS.transport(:server, 0, certfile: "test/fixtures/expired.pem")
+    server = server(transport: expired)
 
     client = client(server)
     eventually(fn -> Client.status(client).reason == :tls_verification_failed end)
@@ -146,21 +139,9 @@ defmodule NodeWire.LifecycleTest do
   test "untrusted CA prevents bootstrap" do
     server = server()
 
-    {:ok, [cert]} =
-      :public_key.pem_decode(File.read!("test/fixtures/server.pem")) |> then(&{:ok, &1})
-
-    {:Certificate, der, _} = cert
-
-    options =
-      TestTLS.client_opts(self(), Server.port(server),
-        transport:
-          {:tls,
-           [
-             host: "localhost",
-             port: Server.port(server),
-             options: [verify: :verify_peer, cacerts: [der]]
-           ]}
-      )
+    port = Server.port(server)
+    untrusted = TestTLS.transport(:client, port, cacertfile: "test/fixtures/server.pem")
+    options = TestTLS.client_opts(self(), port, transport: untrusted)
 
     client = start_supervised!({Client, options})
     eventually(fn -> Client.status(client).reason == :tls_verification_failed end)
@@ -203,6 +184,7 @@ defmodule NodeWire.LifecycleTest do
     assert Client.status(other).connection.identity == "node-02"
   end
 
+  @tag :tls_only
   test "forbidden frame is rejected before invoking the codec" do
     server = server()
 
@@ -240,6 +222,7 @@ defmodule NodeWire.LifecycleTest do
     :ssl.close(socket)
   end
 
+  @tag :tls_only
   test "TLS handshake concurrency is bounded before bootstrap" do
     server = server(limits: [max_handshakes: 1], tls_handshake_timeout_ms: 150)
     tasks = Server.child(server, Task.Supervisor)

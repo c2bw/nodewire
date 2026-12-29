@@ -10,6 +10,7 @@ end
 
 defmodule NodeWire.ReconnectTest do
   use ExUnit.Case
+  @moduletag :shared
   alias NodeWire.{Client, Config, Server, TestTLS}
 
   setup do
@@ -62,14 +63,8 @@ defmodule NodeWire.ReconnectTest do
   test "a failed certificate check is retried" do
     server = server()
 
-    client(
-      server,
-      [
-        transport:
-          {:tls,
-           [host: "127.0.0.1", port: Server.port(server), options: TestTLS.client_options()]}
-      ] ++ @fast
-    )
+    {name, transport} = TestTLS.transport(:client, Server.port(server))
+    client(server, [transport: {name, Keyword.put(transport, :host, "127.0.0.1")}] ++ @fast)
 
     for _ <- 1..3, do: assert_receive({:retry, :tls_verification_failed}, 2000)
   end

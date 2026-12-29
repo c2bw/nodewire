@@ -1,5 +1,6 @@
 defmodule NodeWire.ProtocolLimitsTest do
   use ExUnit.Case
+  @moduletag :shared
   alias NodeWire.{Client, Server, TestTLS}
 
   for version <- 1..9 do

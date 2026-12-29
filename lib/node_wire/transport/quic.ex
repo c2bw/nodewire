@@ -2,7 +2,7 @@ if Code.ensure_loaded?(Quicx) do
   defmodule NodeWire.Transport.QUIC do
     @moduledoc false
     @behaviour NodeWire.Transport
-    alias NodeWire.Transport.QUIC.{Options, Record}
+    alias NodeWire.Transport.QUIC.{Inbound, Options, Outbound, Record}
 
     @verification_alerts [
       :bad_certificate,
@@ -18,17 +18,27 @@ if Code.ensure_loaded?(Quicx) do
     # connections must survive.
     @local_errors [:busy, :internal, :invalid_handle, :invalid_options, :not_owner]
 
+    # A closed listener's port stays bound until its connections have drained, which takes a
+    # few round trips. A supervisor restarting a server would otherwise give up.
+    @bind_wait_ms 2_000
+    @bind_retry_ms 20
     @accept_wait_ms 5_000
     @control_priority 2
+    # Other lanes have quicx's default, 0.
+    @default_lane_priority 1
 
-    # The buffer may hold credentials.
+    @piece_bytes 262_144
+    @idle_lane_ms 1_000
+    @open_retry_ms 10
+
+    # Buffers, messages and keys must not reach logs.
     @derive {Inspect, only: [:quic, :role, :control, :peer_lanes]}
     defstruct [
       :quic,
       # The rest is unset while the connection is pending.
       :role,
+      :limits,
       :max_lanes,
-      :max_handshake_bytes,
       :send_timeout,
       # The control stream, opened or accepted when first used
       :control,
@@ -37,7 +47,29 @@ if Code.ensure_loaded?(Quicx) do
       # :unsent | :sent | :broken. A partly written one can't be repeated or followed.
       preface: :unsent,
       # Received on the control stream but not yet returned
-      buffer: ""
+      buffer: "",
+      # Set by activate/1.
+      outbound: nil,
+      inbound: nil,
+      # quicx resets a stream once its handle is unused, so these keep the ones in use:
+      # our lanes by target until their DONE, and the peer's by stream id until their end.
+      lanes: %{},
+      streams: %{},
+      # Lanes that no stream could be opened for yet, with their other commands in order
+      unopened: %{},
+      # Reply reference of each write => {target, ref of the message, bytes left to write}
+      writes: %{},
+      # When a write or DONE last arrived
+      progressed: 0,
+      # The latest frame from the control stream that the session doesn't have yet. These are
+      # heartbeats, so one stands for any before it.
+      heartbeat: nil,
+      # Whether the session wants another frame
+      demand: false,
+      # Whether a :wake message is on its way
+      woken: false,
+      # Newest first, not yet returned to the session
+      events: []
     ]
 
     @impl true
@@ -47,11 +79,26 @@ if Code.ensure_loaded?(Quicx) do
     defdelegate validate!(opts, c), to: Options
 
     @impl true
-    def listen(c) do
+    def listen(c), do: listen(c, deadline(@bind_wait_ms))
+
+    defp listen(c, deadline) do
       case Quicx.listen(Keyword.fetch!(c.transport, :port), c.transport_opts) do
-        {:ok, listener} -> {:ok, listener}
-        {:error, reason} when is_atom(reason) -> {:error, reason}
-        _ -> {:error, :tls_configuration_failed}
+        {:ok, listener} ->
+          {:ok, listener}
+
+        {:error, :bind} ->
+          if remaining(deadline) > 0 do
+            Process.sleep(@bind_retry_ms)
+            listen(c, deadline)
+          else
+            {:error, :bind}
+          end
+
+        {:error, reason} when is_atom(reason) ->
+          {:error, reason}
+
+        _ ->
+          {:error, :tls_configuration_failed}
       end
     end
 
@@ -90,7 +137,11 @@ if Code.ensure_loaded?(Quicx) do
       host = Keyword.fetch!(c.transport, :host)
       host = if is_tuple(host), do: host, else: to_string(host)
 
-      case Quicx.connect(host, Keyword.fetch!(c.transport, :port), c.transport_opts) do
+      # The client kills the session after tls_timeout, so give the reason just before that.
+      timeout = c.tls_timeout - min(div(c.tls_timeout, 10), 100)
+      opts = Keyword.put(c.transport_opts, :timeout, timeout)
+
+      case Quicx.connect(host, Keyword.fetch!(c.transport, :port), opts) do
         {:ok, quic} -> {:ok, conn(quic, c)}
         {:error, {:tls, detail}} -> {:error, tls_error(detail)}
         {:error, _} -> {:error, :connect_failed}
@@ -101,8 +152,8 @@ if Code.ensure_loaded?(Quicx) do
       do: %__MODULE__{
         quic: quic,
         role: c.role,
+        limits: c.limits,
         max_lanes: c.limits[:max_lanes] || 16,
-        max_handshake_bytes: c.limits[:max_handshake_packet_bytes],
         send_timeout: c.send_timeout
       }
 
@@ -176,9 +227,7 @@ if Code.ensure_loaded?(Quicx) do
     # Honest clients open lanes only after ACCEPT. Unread ones would let a client that never
     # authenticates fill the receive window. On clients, lanes may overtake ACCEPT, and wait
     # in quicx until activate/1.
-    defp early_lane?(%{role: :client}), do: false
-
-    defp early_lane?(%{quic: quic}) do
+    defp early_lane?(%{role: :server, outbound: nil, quic: quic}) do
       receive do
         {:quicx, ^quic, {:stream, _}} -> true
       after
@@ -186,13 +235,18 @@ if Code.ensure_loaded?(Quicx) do
       end
     end
 
-    defp read_frame(conn, deadline) do
-      case next_record(conn) do
-        {:ok, :preface, peer_lanes, rest} ->
-          read_frame(%{conn | peer_lanes: peer_lanes, buffer: rest}, deadline)
+    defp early_lane?(_), do: false
 
-        {:ok, :frame, frame, rest} ->
-          {:ok, frame, %{conn | buffer: rest}}
+    defp read_frame(conn, deadline) do
+      # The preface comes first, and only once.
+      expected = if conn.peer_lanes, do: [:frame], else: [:preface]
+
+      case next_record(conn, expected, conn.limits[:max_handshake_packet_bytes]) do
+        {:ok, :preface, peer_lanes, conn} ->
+          read_frame(%{conn | peer_lanes: peer_lanes}, deadline)
+
+        {:ok, :frame, frame, conn} ->
+          {:ok, frame, conn}
 
         :more ->
           case receive_control(conn, deadline) do
@@ -232,24 +286,22 @@ if Code.ensure_loaded?(Quicx) do
       end
     end
 
-    # The preface comes first, and only once.
-    defp next_record(%{buffer: buffer} = conn) do
-      expected = if conn.peer_lanes, do: :frame, else: :preface
+    # Takes a record off the control stream's buffer.
+    defp next_record(conn, expected, max_bytes) do
+      with {:ok, type, length, rest} <- Record.header(conn.buffer) do
+        cond do
+          type not in expected or length > max_bytes ->
+            {:error, :invalid_frame}
 
-      case Record.header(buffer) do
-        {:ok, ^expected, length, rest} when length <= conn.max_handshake_bytes ->
-          if byte_size(rest) < length do
+          byte_size(rest) < length ->
             :more
-          else
+
+          true ->
             {body, rest} = :erlang.split_binary(rest, length)
-            with {:ok, value} <- Record.body(expected, body), do: {:ok, expected, value, rest}
-          end
 
-        :more ->
-          :more
-
-        _ ->
-          {:error, :invalid_frame}
+            with {:ok, value} <- Record.body(type, body),
+                 do: {:ok, type, value, %{conn | buffer: rest}}
+        end
       end
     end
 
@@ -269,29 +321,321 @@ if Code.ensure_loaded?(Quicx) do
     defp tls_error(_), do: :tls_handshake_failed
 
     @impl true
-    def activate(_), do: raise("not implemented")
+    def activate(conn) do
+      # The server has accepted streams since the handshake began.
+      accept = if conn.role == :client, do: [active_streams: :once], else: []
+
+      %{
+        conn
+        | outbound: Outbound.new(conn.peer_lanes),
+          inbound:
+            Inbound.new(
+              conn.max_lanes,
+              conn.limits[:max_receive_bytes] || 67_108_864,
+              conn.limits[:max_packet_bytes]
+            )
+      }
+      |> open(:default)
+      |> check(Quicx.setopts(conn.quic, accept ++ [notify_close: true]))
+      |> control()
+      |> wake()
+    end
+
+    # Frames are returned one at a time through the mailbox, so that heartbeats and other
+    # messages get a turn between them.
+    @impl true
+    def next(conn), do: wake(%{conn | demand: true})
 
     @impl true
-    def next(_), do: raise("not implemented")
+    def send_message(conn, lane, ref, frame),
+      do: {:pending, conn |> sending(Outbound.send(conn.outbound, lane, ref, frame)) |> wake()}
 
     @impl true
-    def send_message(_, _, _, _), do: raise("not implemented")
+    def ordering_point(conn, point),
+      do: conn |> sending(Outbound.ordering_point(conn.outbound, point)) |> wake()
 
     @impl true
-    def handle_message(_, _), do: raise("not implemented")
+    def allow_lanes(conn), do: conn |> receiving(Inbound.allow(conn.inbound)) |> wake()
+
+    @impl true
+    def handle_message(message, conn) do
+      case handle(message, conn) do
+        :unknown -> :unknown
+        conn -> conn |> deliver_heartbeat() |> deliver() |> take_events()
+      end
+    end
+
+    defp handle({:nodewire_quic, quic, message}, %{quic: quic} = conn) do
+      case message do
+        :wake -> %{conn | woken: false}
+        :open -> retry_open(conn)
+        {:idle, number, token} -> sending(conn, Outbound.idle(conn.outbound, number, token))
+      end
+    end
+
+    defp handle({:quicx_reply, reply, result}, conn) do
+      case Map.pop(conn.writes, reply) do
+        {nil, _} -> :unknown
+        {write, writes} -> written(%{conn | writes: writes}, write, result)
+      end
+    end
+
+    defp handle({:quicx, quic, event}, %{quic: quic} = conn) do
+      case event do
+        {:stream, %{direction: :uni} = stream} ->
+          %{conn | streams: Map.put(conn.streams, stream.id, stream)}
+          |> check(Quicx.setopts(quic, active_streams: :once))
+          |> receiving(Inbound.opened(conn.inbound, stream.id))
+
+        # The control stream is the only bidirectional one.
+        {:stream, _} ->
+          closed(conn, :invalid_frame)
+
+        {:closed, _} ->
+          closed(conn)
+
+        # The end of accepting streams. {:closed, _} follows if the connection is gone.
+        _ ->
+          conn
+      end
+    end
+
+    defp handle({:quicx, control, event}, %{control: control} = conn) do
+      case event do
+        {:data, data} -> control(%{conn | buffer: conn.buffer <> data})
+        :passive -> conn
+        _ -> closed(conn)
+      end
+    end
+
+    defp handle({:quicx, %{id: id} = stream, event}, conn) do
+      case conn.streams do
+        %{^id => ^stream} -> lane(conn, id, event)
+        # Often a last :passive.
+        _ -> :unknown
+      end
+    end
+
+    defp handle(_, _), do: :unknown
+
+    defp lane(conn, id, {:data, data}),
+      do: receiving(conn, Inbound.data(conn.inbound, id, data))
+
+    defp lane(conn, id, :finished) do
+      %{conn | streams: Map.delete(conn.streams, id)}
+      |> receiving(Inbound.finished(conn.inbound, id))
+    end
+
+    defp lane(conn, _, :passive), do: conn
+    defp lane(conn, _, _), do: closed(conn)
+
+    defp control(conn) do
+      case next_record(conn, [:frame, :done], conn.limits[:max_control_packet_bytes]) do
+        {:ok, :frame, frame, conn} ->
+          control(%{conn | heartbeat: frame})
+
+        {:ok, :done, number, conn} ->
+          case Outbound.done(conn.outbound, number) do
+            {:ok, commands, outbound} ->
+              %{conn | lanes: Map.delete(conn.lanes, number)}
+              |> progressed()
+              |> sending({commands, outbound})
+              |> control()
+
+            {:error, _} ->
+              closed(conn, :invalid_frame)
+          end
+
+        :more ->
+          check(conn, Quicx.setopts(conn.control, active: :once))
+
+        {:error, _} ->
+          closed(conn, :invalid_frame)
+      end
+    end
+
+    defp receiving(conn, {:ok, commands, inbound}), do: receiving(conn, {commands, inbound})
+    defp receiving(conn, {:error, reason}), do: closed(conn, reason)
+
+    defp receiving(conn, {commands, inbound}) do
+      Enum.reduce(commands, %{conn | inbound: inbound}, fn
+        {:read, id}, conn ->
+          check(conn, Quicx.setopts(conn.streams[id], active: :once))
+
+        {:done, number}, conn ->
+          check(conn, Quicx.send(conn.control, Record.encode(:done, number), conn.send_timeout))
+      end)
+    end
+
+    defp sending(conn, {commands, outbound}),
+      do: Enum.reduce(commands, %{conn | outbound: outbound}, &run/2)
+
+    defp run({:open, number}, conn), do: open(conn, number)
+
+    defp run({:idle_timer, number, token}, conn) do
+      Process.send_after(self(), message(conn, {:idle, number, token}), @idle_lane_ms)
+      conn
+    end
+
+    defp run(command, conn) do
+      target = elem(command, 1)
+
+      case conn do
+        %{unopened: %{^target => commands}} ->
+          put_in(conn.unopened[target], commands ++ [command])
+
+        %{lanes: %{^target => stream}} ->
+          case command do
+            {:write, _, ref, data} ->
+              write(conn, stream, {target, ref, IO.iodata_to_binary(data)})
+
+            {:finish, _} ->
+              check(conn, Quicx.finish(stream))
+          end
+
+        # It couldn't be opened, so the connection is closing.
+        _ ->
+          conn
+      end
+    end
+
+    # Credit for a finished lane can return after its DONE. Opening then waits its turn.
+    defp open(conn, target) when conn.unopened != %{},
+      do: put_in(conn.unopened[target], [])
+
+    defp open(conn, target) do
+      case Quicx.open_stream(conn.quic, :uni, 0) do
+        {:ok, stream} ->
+          conn = put_in(conn.lanes[target], stream)
+
+          if target == :default,
+            do: check(conn, Quicx.set_priority(stream, @default_lane_priority)),
+            else: conn
+
+        {:error, :timeout} ->
+          Process.send_after(self(), message(conn, :open), @open_retry_ms)
+          put_in(conn.unopened[target], [])
+
+        {:error, _} ->
+          closed(conn)
+      end
+    end
+
+    # Stops at the first lane that still can't be opened, as each attempt takes a while.
+    defp retry_open(conn) do
+      unopened = conn.unopened
+      target = unopened |> Map.keys() |> Enum.min()
+      {commands, rest} = Map.pop!(unopened, target)
+      conn = open(%{conn | unopened: %{}}, target)
+
+      cond do
+        conn.unopened != %{} -> %{conn | unopened: unopened}
+        rest == %{} -> Enum.reduce(commands, conn, &run/2)
+        true -> retry_open(Enum.reduce(commands, %{conn | unopened: rest}, &run/2))
+      end
+    end
+
+    defp write(conn, stream, {target, ref, data}) do
+      {piece, rest} = :erlang.split_binary(data, min(byte_size(data), @piece_bytes))
+
+      case Quicx.send_async(stream, piece, timeout: conn.send_timeout) do
+        {:ok, reply} -> put_in(conn.writes[reply], {target, ref, rest})
+        {:error, _} -> write_failed(conn, ref)
+      end
+    end
+
+    defp written(conn, {target, ref, ""}, :ok) do
+      conn = progressed(conn)
+      conn = if ref, do: event(conn, {:sent, ref}), else: conn
+      sending(conn, Outbound.written(conn.outbound, target))
+    end
+
+    defp written(conn, {target, _, _} = write, :ok),
+      do: conn |> progressed() |> write(conn.lanes[target], write)
+
+    defp written(conn, {_, ref, _}, _), do: write_failed(conn, ref)
+
+    defp write_failed(conn, nil), do: closed(conn)
+    defp write_failed(conn, ref), do: event(conn, {:send_failed, ref})
+
+    # Heartbeats don't wait to be asked for.
+    defp deliver_heartbeat(%{heartbeat: nil} = conn), do: conn
+
+    defp deliver_heartbeat(%{heartbeat: frame} = conn),
+      do: event(%{conn | heartbeat: nil}, {:frame, frame})
+
+    defp deliver(%{demand: true} = conn) do
+      case Inbound.pop(conn.inbound) do
+        {:frame, frame, commands, inbound} ->
+          %{conn | demand: false} |> event({:frame, frame}) |> receiving({commands, inbound})
+
+        {:empty, inbound} ->
+          %{conn | inbound: inbound}
+      end
+    end
+
+    defp deliver(conn), do: conn
+
+    defp check(conn, :ok), do: conn
+    defp check(conn, {:error, _}), do: closed(conn)
+
+    defp closed(conn, reason \\ :transport_closed), do: event(conn, {:closed, reason})
+    defp event(conn, event), do: %{conn | events: [event | conn.events]}
+    defp take_events(conn), do: {Enum.reverse(conn.events), %{conn | events: []}}
+    defp progressed(conn), do: %{conn | progressed: System.monotonic_time(:millisecond)}
+    defp message(conn, message), do: {:nodewire_quic, conn.quic, message}
+
+    # For callbacks that can't return events themselves.
+    defp wake(%{woken: false} = conn)
+         when conn.demand or conn.events != [] or conn.heartbeat != nil do
+      send(self(), message(conn, :wake))
+      %{conn | woken: true}
+    end
+
+    defp wake(conn), do: conn
 
     @impl true
     def own_message?({tag, _, _}) when tag in [:quicx, :quicx_reply, :nodewire_quic], do: true
     def own_message?(_), do: false
 
+    # A send may be waiting for a DONE or a stream rather than a write, so the control stream
+    # and timers are handled too. Heartbeats are not progress, or they could make this last
+    # forever. It returns only after progress or a failure, so calling it again can't either.
     @impl true
-    def await(_), do: raise("not implemented")
+    def await(conn), do: await_settled(progressed(conn))
 
-    @impl true
-    def ordering_point(_, _), do: raise("not implemented")
+    defp await_settled(conn) do
+      if Enum.any?(conn.events, &(not match?({:frame, _}, &1))) do
+        {events, conn} = take_events(conn)
+        {events, wake(conn)}
+      else
+        case receive_own(conn, remaining(conn.progressed + conn.send_timeout)) do
+          nil ->
+            conn |> closed() |> take_events()
 
-    @impl true
-    def allow_lanes(_), do: raise("not implemented")
+          message ->
+            message |> handle(conn) |> deliver_one() |> await_settled()
+        end
+      end
+    end
+
+    # The session keeps frames while it waits, so it gets no more than it asked for.
+    defp deliver_one(%{demand: true, heartbeat: frame} = conn) when frame != nil,
+      do: deliver_heartbeat(%{conn | demand: false})
+
+    defp deliver_one(conn), do: deliver(conn)
+
+    # All but the lanes' messages
+    defp receive_own(%{quic: quic, control: control, writes: writes}, timeout) do
+      receive do
+        {:quicx_reply, reply, _} = message when is_map_key(writes, reply) -> message
+        {:quicx, ^control, _} = message -> message
+        {:quicx, ^quic, {:closed, _}} = message -> message
+        {:nodewire_quic, ^quic, _} = message -> message
+      after
+        timeout -> nil
+      end
+    end
 
     @impl true
     def close(conn, nil, _) do
@@ -299,6 +643,35 @@ if Code.ensure_loaded?(Quicx) do
       :ok
     end
 
-    def close(_, _, _), do: raise("not implemented")
+    # quicx discards undelivered data when closing, so the peer closes first if it can.
+    def close(conn, frame, timeout) do
+      deadline = deadline(timeout)
+
+      if conn.outbound,
+        do: goodbye(conn, frame, deadline),
+        else: reject(conn, frame, deadline)
+
+      close(conn, nil, 0)
+    end
+
+    defp reject(conn, frame, deadline) do
+      with {:ok, conn} <- open_control(conn, deadline),
+           data = Record.encode(:frame, frame),
+           :ok <- Quicx.send(conn.control, data, timeout: remaining(deadline), fin: true),
+           do: Quicx.wait_closed(conn.quic, remaining(deadline))
+    end
+
+    defp goodbye(conn, frame, deadline) do
+      %{conn | demand: false}
+      |> sending(Outbound.close(conn.outbound, frame))
+      |> await_peer(deadline)
+    end
+
+    defp await_peer(conn, deadline) do
+      {events, conn} = take_events(conn)
+      failed = Enum.any?(events, fn {type, _} -> type in [:closed, :send_failed] end)
+      message = if failed, do: nil, else: receive_own(conn, remaining(deadline))
+      if message, do: message |> handle(conn) |> await_peer(deadline)
+    end
   end
 end

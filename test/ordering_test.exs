@@ -20,6 +20,7 @@ end
 
 defmodule NodeWire.OrderingTest do
   use ExUnit.Case
+  @moduletag :shared
   alias NodeWire.{Client, Connection, Error, RecordingTransport, Server, TestTLS}
 
   @names [:job, :chunk, :metric]
@@ -177,6 +178,7 @@ defmodule NodeWire.OrderingTest do
     end
   end
 
+  @tag :tls_only
   test "the transport gets the lane only in the ready phase" do
     transport = {RecordingTransport, [port: 0, options: TestTLS.server_options()]}
 

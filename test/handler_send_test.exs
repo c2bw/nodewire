@@ -15,7 +15,8 @@ end
 
 defmodule NodeWire.HandlerSendTest do
   use ExUnit.Case
-  alias NodeWire.{Client, Connection, Error, Server, TestStallingProxy, TestTLS}
+  @moduletag :shared
+  alias NodeWire.{Client, Connection, Error, Server, TestStallingProxy, TestTLS, TestUdpProxy}
 
   @bytes 15_000_000
 
@@ -40,7 +41,7 @@ defmodule NodeWire.HandlerSendTest do
   defp pair(extra, client_extra \\ []) do
     opts = [handler: NodeWire.SendingHandler] ++ extra
     server = start_supervised!({Server, TestTLS.server_opts(self(), opts)})
-    {proxy, port} = TestStallingProxy.start(Server.port(server))
+    {proxy, port} = start_proxy(TestTLS.name(), Server.port(server))
 
     client =
       start_supervised!({Client, TestTLS.client_opts(self(), port, client_extra ++ opts)})
@@ -48,6 +49,12 @@ defmodule NodeWire.HandlerSendTest do
     assert_receive {:nodewire, :ready, conn, nil}, 2000
     %{client: client, conn: conn, client_conn: ready(client), proxy: proxy}
   end
+
+  defp start_proxy(:tls, port), do: TestStallingProxy.start(port)
+  defp start_proxy(:quic, port), do: TestUdpProxy.start(port)
+
+  defp stall(:tls, proxy), do: TestStallingProxy.stall(proxy, 1500)
+  defp stall(:quic, proxy), do: TestUdpProxy.block(proxy)
 
   defp ready(client) do
     case Client.status(client).connection do
@@ -93,7 +100,7 @@ defmodule NodeWire.HandlerSendTest do
         limits: [max_pending_bytes: 40_000_000]
       )
 
-    TestStallingProxy.stall(proxy, 1500)
+    stall(TestTLS.name(), proxy)
     send = {:send, {:result, String.duplicate("a", @bytes)}}
     assert :ok = Connection.notify(conn, {:actions, [send, send]})
     assert_receive {:connection_closed, :client, :transport_closed}, 3000
@@ -105,7 +112,7 @@ defmodule NodeWire.HandlerSendTest do
     %{client: client, proxy: proxy} =
       pair([], send_timeout_ms: 200, reconnect: [enabled: true])
 
-    TestStallingProxy.stall(proxy, 1500)
+    stall(TestTLS.name(), proxy)
     payload = String.duplicate("a", @bytes)
     results = for _ <- 1..2, do: Client.send(client, {:result, payload})
     assert {:error, {:outcome_unknown, :write_failed}} in results

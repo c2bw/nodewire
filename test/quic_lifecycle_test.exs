@@ -1,0 +1,207 @@
+defmodule NodeWire.QuicLifecycleHandler do
+  use NodeWire.Handler
+  def init(args), do: {:ok, args}
+  def authenticate(%{"token" => "secret"}, _, s), do: {:ok, "node-01", s}
+  def authenticate(_, _, s), do: {:error, :denied, s}
+  def handshake_data(_, s), do: {:ok, %{"token" => Map.get(s, :token, "secret")}, s}
+  def validate_message(_, payload, _, _), do: {:ok, payload}
+
+  def handle_message(message, conn, s) do
+    send(s.test, {:got, conn.role, message})
+    {:noreply, s}
+  end
+
+  def handle_info({:actions, actions}, _, s), do: {:noreply, s, actions}
+end
+
+defmodule NodeWire.QuicLifecycleTest do
+  use ExUnit.Case
+  alias NodeWire.{Client, Connection, Control, Negotiation, OrderedProtocol, Server}
+  alias NodeWire.{TestTLS, TestUdpProxy, Wire}
+  alias NodeWire.Transport.QUIC.Record
+
+  @names [:job, :chunk, :metric]
+  @ca "test/fixtures/ca.pem"
+  @server_files [certfile: "test/fixtures/server.pem", keyfile: "test/fixtures/server.key"]
+
+  defp opts(extra) do
+    policy = %{incoming: @names, outgoing: @names, next: []}
+
+    Keyword.merge(
+      [
+        protocols: [OrderedProtocol],
+        handler: NodeWire.QuicLifecycleHandler,
+        handler_args: %{test: self()},
+        phases: [initial: :ready, ready: :ready, states: %{ready: policy}]
+      ],
+      extra
+    )
+  end
+
+  defp server(extra \\ [], port \\ 0, options \\ []) do
+    transport = {:quic, [port: port, options: @server_files ++ options]}
+    opts = TestTLS.server_opts(self(), opts([transport: transport] ++ extra))
+    start_supervised!({Server, opts})
+  end
+
+  defp client(port, extra \\ [], options \\ []) do
+    transport = {:quic, [host: "localhost", port: port, options: [cacertfile: @ca] ++ options]}
+    opts = TestTLS.client_opts(self(), port, opts([transport: transport] ++ extra))
+    start_supervised!({Client, opts}, id: make_ref())
+  end
+
+  defp attach(events) do
+    test = self()
+    id = {__MODULE__, make_ref()}
+
+    :telemetry.attach_many(
+      id,
+      Enum.map(events, &[:node_wire, &1]),
+      fn [_, event], _, metadata, _ -> send(test, {event, metadata.role, metadata.reason}) end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(id) end)
+  end
+
+  defp eventually(fun, attempts \\ 200) do
+    unless fun.() do
+      if attempts == 0, do: flunk("condition was never met")
+      Process.sleep(10)
+      eventually(fun, attempts - 1)
+    end
+  end
+
+  defp ms(fun), do: :timer.tc(fun, :millisecond)
+
+  test "blocked UDP is reported and retried" do
+    attach([:reconnect_scheduled])
+    {proxy, port} = TestUdpProxy.start(Server.port(server()))
+    TestUdpProxy.block(proxy)
+
+    client(port,
+      tls_handshake_timeout_ms: 400,
+      reconnect: [enabled: true, initial_interval_ms: 20, interval_ms: 20]
+    )
+
+    assert_receive {:reconnect_scheduled, :client, :connect_failed}, 900
+    assert_receive {:reconnect_scheduled, :client, :connect_failed}, 1000
+  end
+
+  test "blocked UDP shows in the client's status" do
+    {proxy, port} = TestUdpProxy.start(Server.port(server()))
+    TestUdpProxy.block(proxy)
+    client = client(port, tls_handshake_timeout_ms: 400)
+
+    {elapsed, _} = ms(fn -> eventually(fn -> Client.status(client).reason != nil end) end)
+    assert Client.status(client).reason == :connect_failed
+    assert elapsed in 300..900
+  end
+
+  test "a client returns after the server restarts on the same port" do
+    port = Server.port(server())
+    client(port, reconnect: [enabled: true, initial_interval_ms: 20, interval_ms: 100])
+    assert_receive {:nodewire, :ready, first, nil}, 2000
+
+    stop_supervised!(Server)
+    server([], port)
+    assert_receive {:nodewire, :ready, second, nil}, 3000
+    refute first.id == second.id
+  end
+
+  test "a full server answers server_busy" do
+    attach([:connection_refused])
+    port = Server.port(server(limits: [max_connections: 1]))
+    client(port)
+    assert_receive {:nodewire, :ready, _, nil}, 2000
+
+    second = client(port)
+    eventually(fn -> Client.status(second).reason != nil end)
+    assert Client.status(second).reason == :server_busy
+    assert_receive {:connection_refused, :server, :max_connections}
+  end
+
+  test "a refused client learns why" do
+    {_, port} = TestUdpProxy.start(Server.port(server()), delay_ms: 50)
+    client = client(port, handler_args: %{test: self(), token: "wrong"})
+    eventually(fn -> Client.status(client).reason != nil end)
+    assert Client.status(client).reason == :authentication_failed
+  end
+
+  test "messages sent before a graceful close arrive" do
+    server = server()
+    client = client(Server.port(server))
+    assert_receive {:nodewire, :ready, conn, nil}, 2000
+
+    sends = for n <- 1..20, do: {:send, {:chunk, n}, key: rem(n, 3)}
+    :ok = Connection.notify(conn, {:actions, sends ++ [{:close, :normal}]})
+
+    got =
+      for _ <- 1..20 do
+        assert_receive {:got, :client, {:chunk, n}}, 2000
+        n
+      end
+
+    assert Enum.sort(got) == Enum.to_list(1..20)
+    for {_, ns} <- Enum.group_by(got, &rem(&1, 3)), do: assert(ns == Enum.sort(ns))
+    eventually(fn -> Client.status(client).reason != nil end)
+    assert Client.status(client).reason == :normal
+  end
+
+  test "a graceful close is bounded" do
+    server = server()
+    {proxy, port} = TestUdpProxy.start(Server.port(server))
+    client(port)
+    assert_receive {:nodewire, :ready, _, nil}, 2000
+    TestUdpProxy.block(proxy)
+
+    closing = Task.async(fn -> ms(fn -> Server.disconnect(server, "node-01", :normal) end) end)
+    assert_receive {:nodewire, :disconnected, _, :normal}, 500
+
+    # Another client takes the identity while the first connection still waits.
+    client(Server.port(server))
+    assert_receive {:nodewire, :ready, _, nil}, 900
+    assert Task.yield(closing, 0) == nil
+
+    assert {elapsed, :ok} = Task.await(closing)
+    assert elapsed in 900..2000
+  end
+
+  test "a lane sent before authentication closes the connection" do
+    attach([:handshake_rejected])
+    server = server(handshake: [timeout_ms: 5_000])
+
+    {:ok, raw} =
+      Quicx.connect("localhost", Server.port(server), cacertfile: @ca, alpn: ["nodewire/1"])
+
+    {:ok, control} = Quicx.open_stream(raw, :bidi)
+    :ok = Quicx.send(control, Record.encode(:preface, 16))
+    {:ok, lane} = Quicx.open_stream(raw, :uni)
+    frame = Wire.encode(2, 1, :erlang.term_to_binary("early"))
+    :ok = Quicx.send(lane, [Record.encode(:lane, {0, 0}), Record.encode(:frame, frame)])
+
+    assert {elapsed, {:ok, {:peer_closed, 0, ""}}} = ms(fn -> Quicx.wait_closed(raw, 4_000) end)
+    assert elapsed < 1000
+    assert_received {:handshake_rejected, :server, :invalid_handshake}
+
+    # Valid credentials are too late.
+    hello = Negotiation.hello([OrderedProtocol], [], %{"token" => "secret"})
+    frame = Record.encode(:frame, Control.encode(:hello, hello))
+    assert {:error, _} = Quicx.send(control, frame)
+    Quicx.finish(lane)
+    refute_receive {:got, _, _}, 100
+    assert Server.connections(server) == []
+  end
+
+  test "a quiet connection stays open" do
+    quiet = [heartbeat: [send_interval_ms: nil, receive_timeout_ms: nil]]
+    server = server(quiet, 0, max_idle_timeout: 500)
+    client = client(Server.port(server), quiet, keep_alive_interval: 100)
+    assert_receive {:nodewire, :ready, conn, nil}, 2000
+    refute_receive {:nodewire, :disconnected, _, _}, 1500
+
+    assert Client.status(client).connection.phase == :ready
+    assert {:ok, %{id: id}} = Server.connection(server, "node-01")
+    assert id == conn.id
+  end
+end

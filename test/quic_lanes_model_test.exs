@@ -58,10 +58,11 @@ defmodule NodeWire.QuicLanesModelTest do
     w = steps(w, :infinity)
 
     assert List.first(w.received) == "close", "CLOSE didn't arrive last"
-    received = w.received |> tl() |> Enum.reverse() |> Enum.map(&decode/1)
-    sent = Enum.reverse(w.sent)
+    frames = w.received |> tl() |> Enum.reverse()
+    received = Enum.map(frames, &decode/1)
 
-    assert Enum.sort(received) == sent
+    # Whole frames, as damage to the padding wouldn't show once decoded.
+    assert Enum.sort_by(frames, &decode/1) == Enum.reverse(w.sent)
     epochs = for {_, epoch, _} <- received, do: epoch
     assert epochs == Enum.sort(epochs)
 
@@ -89,10 +90,10 @@ defmodule NodeWire.QuicLanesModelTest do
   defp submit(w, lane) do
     message = {length(w.sent), w.epoch, lane}
     data = :erlang.term_to_binary(message)
-    padding = :binary.copy("x", :rand.uniform(@max_padding + 1) - 1)
+    padding = :rand.bytes(:rand.uniform(@max_padding + 1) - 1)
     frame = <<byte_size(data)::16, data::binary, padding::binary>>
     assert byte_size(frame) <= @max_message
-    sent(%{w | sent: [message | w.sent]}, Outbound.send(w.out, lane, make_ref(), frame))
+    sent(%{w | sent: [frame | w.sent]}, Outbound.send(w.out, lane, make_ref(), frame))
   end
 
   defp decode(<<size::16, data::binary-size(size), _::binary>>), do: :erlang.binary_to_term(data)
