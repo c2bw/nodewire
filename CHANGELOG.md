@@ -17,7 +17,7 @@ public API and behavior; internal refactors are included when they affect users.
 - Functions and modules hidden from the API documentation are implementation
   details and are not covered by the public API compatibility policy.
 
-## 0.2.2 - Unreleased
+## 0.2.2
 
 ### Added
 
