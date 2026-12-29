@@ -17,7 +17,7 @@ public API and behavior; internal refactors are included when they affect users.
 - Functions and modules hidden from the API documentation are implementation
   details and are not covered by the public API compatibility policy.
 
-## 0.2.0 - Unreleased
+## 0.2.0
 
 Connections can now run over QUIC, and messages can opt out of waiting for each other.
 TLS remains the default choice. Existing protocols and settings need no changes, and
