@@ -60,8 +60,7 @@ defmodule NodeWire.Session do
       manager: manager,
       conn: conn,
       link: nil,
-      # The last frame to send when the link closes, or :finish to only let what was sent
-      # arrive. Errors leave it nil, which closes at once.
+      # The last frame to send when the link closes. Errors leave it nil, which closes at once.
       goodbye: nil,
       app: nil,
       timers: %{},
@@ -980,10 +979,11 @@ defmodule NodeWire.Session do
   # The peer wouldn't understand a CLOSE yet.
   defp leave(s), do: s
 
-  # The handler wants to stop, so nothing is wrong with the connection.
+  # The handler wants to stop, so nothing is wrong with the connection. As in leave/1, the
+  # peer must be told.
   defp finish(s, {:stop, _, _}), do: finish(s)
   defp finish(s, _), do: s
-  defp finish(s), do: %{s | goodbye: :finish}
+  defp finish(s), do: s |> goodbye(:normal) |> elem(1)
 
   defp rejection(s, r)
        when r in [

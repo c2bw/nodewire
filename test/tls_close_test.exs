@@ -18,6 +18,7 @@ defmodule NodeWire.TLSCloseHandler do
   end
 
   def handle_info({:actions, actions}, _, s), do: {:noreply, s, actions}
+  def handle_info(:stop, _, s), do: {:stop, :done, s}
 end
 
 defmodule NodeWire.TLSCloseTest do
@@ -58,13 +59,14 @@ defmodule NodeWire.TLSCloseTest do
       )
   end
 
-  defp finish(ending, client, server) do
+  defp finish(ending, client, server, from) do
     case ending do
       :disconnect -> :ok = Client.disconnect(client)
       :stop_client -> :ok = stop_supervised(Client)
       :stop_server -> :ok = stop_supervised(Server)
       :server_disconnect -> :ok = Server.disconnect(server, "node-01")
       :close_action -> :ok
+      stop when stop in [:client_handler, :server_handler] -> :ok = Connection.notify(from, :stop)
     end
   end
 
@@ -78,7 +80,7 @@ defmodule NodeWire.TLSCloseTest do
     {client, server_conn, client_conn} = client(Server.port(server), opts)
 
     {from, to} =
-      if ending in [:stop_server, :server_disconnect],
+      if ending in [:stop_server, :server_disconnect, :server_handler],
         do: {server_conn, client_conn},
         else: {client_conn, server_conn}
 
@@ -90,7 +92,7 @@ defmodule NodeWire.TLSCloseTest do
     if close == [], do: :ok = Connection.notify(from, {:actions, []}, timeout_ms: 10_000)
 
     started = System.monotonic_time(:millisecond)
-    finish(ending, client, server)
+    finish(ending, client, server, from)
     assert_receive {:DOWN, ^ref, :process, _, _}, 5000
     elapsed = System.monotonic_time(:millisecond) - started
     # They are in order, so none follows a missing one.
@@ -122,7 +124,15 @@ defmodule NodeWire.TLSCloseTest do
     end
   end
 
-  @endings [:disconnect, :stop_client, :close_action, :stop_server, :server_disconnect]
+  @endings [
+    :disconnect,
+    :stop_client,
+    :close_action,
+    :client_handler,
+    :stop_server,
+    :server_disconnect,
+    :server_handler
+  ]
 
   # A TCP socket that closes with unread data resets the connection.
   for ending <- @endings, size <- [2_000, 60_000] do

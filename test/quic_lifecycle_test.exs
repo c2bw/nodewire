@@ -175,8 +175,7 @@ defmodule NodeWire.QuicLifecycleTest do
 
       peer = if from == :server, do: :client, else: :server
       assert_receive {:handled_disconnect, ^peer, reason}, 3000
-      # No CLOSE was sent.
-      assert reason == :transport_closed
+      assert reason == :normal
 
       got = received(peer)
       jobs = if stop == :handle_sent, do: 11, else: 10
@@ -375,7 +374,7 @@ defmodule NodeWire.QuicLifecycleTest do
   test "stopping without having sent anything isn't an error for the peer" do
     {_, _, conn} = delayed(:quic)
     :ok = Connection.notify(conn, :stop)
-    assert_receive {:handled_disconnect, :client, :transport_closed}, 1000
+    assert_receive {:handled_disconnect, :client, :normal}, 1000
   end
 
   test "a stop waits at most a second for a peer that is gone, and an error not at all" do

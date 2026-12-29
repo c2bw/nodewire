@@ -63,6 +63,7 @@ These have no measurements. Failures are described in `reason`.
 | `:frame_rejected` | An incoming frame closes the connection, including a normal close from the peer |
 | `:send_ambiguous` | A write or its `handle_sent/3` callback fails |
 | `:connection_closed` | The connection ends |
+| `:transport_fallback` | A client couldn't reach the server on `transport`, and [tries the next](transports.md#falling-back) |
 | `:reconnect_scheduled` | A client will retry |
 
 `:connection_refused` has the reason `:tls_handshake_failed`, `:max_handshakes`,

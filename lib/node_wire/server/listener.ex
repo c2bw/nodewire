@@ -5,53 +5,96 @@ defmodule NodeWire.Server.Listener do
 
   @accept_retry_ms 100
 
+  # Long enough that repeated failures don't exceed what a supervisor allows, which would
+  # end the connections on the server's other transports.
+  @listen_retry_ms 2_000
+
   def start_link(arg), do: GenServer.start_link(__MODULE__, arg)
 
-  def init({server, c}) do
+  # `started` is nil if this is the server's only transport.
+  def init({server, c, started}) do
     # So that terminate/2 runs when the server stops.
     Process.flag(:trap_exit, true)
+    [parent | _] = Process.get(:"$ancestors")
 
-    case c.transport_module.listen(c) do
-      {:ok, listener} ->
-        s = %{
-          server: server,
-          c: c,
-          listener: listener,
-          port: c.transport_module.port(listener),
-          acceptor: nil,
-          # The sessions' supervisor, once the acceptor has looked it up
-          sessions: nil
-        }
+    s = %{
+      server: server,
+      # Has the handshakes' supervisor
+      parent: parent,
+      c: c,
+      # nil while it can't listen
+      listener: nil,
+      port: nil,
+      acceptor: nil,
+      # The sessions' supervisor, once it has been looked up
+      sessions: nil
+    }
 
-        {:ok, s, {:continue, :accept}}
+    # The server is still starting, or already stopping, when the listener could ask.
+    listener = self()
 
-      {:error, reason} ->
-        {:stop, reason}
+    spawn(fn ->
+      send(listener, {:sessions, NodeWire.Server.child(server, DynamicSupervisor)})
+    end)
+
+    if started && :atomics.get(started, 1) == 1 do
+      Process.send_after(self(), {:listen, nil}, @listen_retry_ms)
+      {:ok, s}
+    else
+      case listen(s) do
+        {:ok, s} ->
+          if started, do: :atomics.put(started, 1, 1)
+          {:ok, s, {:continue, :accept}}
+
+        {:error, reason} ->
+          {:stop, reason}
+      end
     end
+  end
+
+  defp listen(%{c: %{transport_module: transport} = c} = s) do
+    with {:ok, listener} <- transport.listen(c),
+         do: {:ok, %{s | listener: listener, port: transport.port(listener)}}
   end
 
   def format_status(_), do: %{state: :redacted}
 
   def handle_continue(:accept, s) do
     # The acceptor is linked to this listener; passive sockets are handed to bounded workers.
-    listener = self()
-
-    acceptor =
-      spawn_link(fn ->
-        # The server is still starting, or already stopping, when the listener could ask.
-        send(listener, {:sessions, NodeWire.Server.child(s.server, DynamicSupervisor)})
-        accept(s, nil)
-      end)
-
-    {:noreply, %{s | acceptor: acceptor}}
+    {:noreply, %{s | acceptor: spawn_link(fn -> accept(s, nil) end)}}
   end
 
-  def handle_call(:port, _, s), do: {:reply, s.port, s}
+  def handle_call({:port, transport}, _, s) do
+    cond do
+      transport not in [nil, name(s)] -> {:reply, {:error, :unknown}, s}
+      s.listener == nil -> {:reply, {:error, :not_listening}, s}
+      true -> {:reply, {:ok, s.port}, s}
+    end
+  end
+
+  # Files are read when it listens again, but TLS may have cached them.
+  def handle_call(:reload_certs, _, %{listener: nil} = s),
+    do: {:reply, {:error, :not_listening}, s}
 
   def handle_call(:reload_certs, _, s),
     do: {:reply, s.c.transport_module.reload_certs(s.listener, s.c), s}
 
   def handle_info({:sessions, pid}, s), do: {:noreply, %{s | sessions: pid}}
+
+  # `last_error` limits logging to once per run of identical failures.
+  def handle_info({:listen, last_error}, s) do
+    case listen(s) do
+      {:ok, s} ->
+        {:noreply, s, {:continue, :accept}}
+
+      {:error, reason} ->
+        if reason != last_error,
+          do: Logger.warning("nodewire cannot listen on #{name(s)}, retrying: #{inspect(reason)}")
+
+        Process.send_after(self(), {:listen, reason}, @listen_retry_ms)
+        {:noreply, s}
+    end
+  end
 
   # Without trap_exit, this would have ended the listener. The supervisor reports it.
   def handle_info({:EXIT, _, reason}, s) when reason != :normal,
@@ -67,14 +110,19 @@ defmodule NodeWire.Server.Listener do
       Process.exit(s.acceptor, :kill)
     end
 
-    NodeWire.Session.finish_all(sessions(s.sessions), :killed)
-    s.c.transport_module.close_listener(s.listener)
+    NodeWire.Session.finish_all(sessions(s.sessions, s.c.transport_module), :killed)
+    if s.listener, do: s.c.transport_module.close_listener(s.listener)
   end
 
-  defp sessions(nil), do: []
+  defp name(s), do: NodeWire.Transport.name(s.c.transport_module)
 
-  defp sessions(supervisor) do
-    for {_, pid, _, _} <- DynamicSupervisor.which_children(supervisor), is_pid(pid), do: pid
+  defp sessions(nil, _), do: []
+
+  # Those on this transport, see start_session/2
+  defp sessions(supervisor, transport) do
+    for {_, pid, _, modules} <- DynamicSupervisor.which_children(supervisor),
+        is_pid(pid) and transport in modules,
+        do: pid
   catch
     :exit, _ -> []
   end
@@ -85,7 +133,7 @@ defmodule NodeWire.Server.Listener do
 
     case transport.accept(s.listener) do
       {:ok, pending} ->
-        tasks = NodeWire.Server.child(s.server, Task.Supervisor)
+        tasks = NodeWire.Server.child(s.parent, Task.Supervisor)
 
         case Task.Supervisor.start_child(tasks, fn ->
                receive do
@@ -154,7 +202,13 @@ defmodule NodeWire.Server.Listener do
     registry = NodeWire.Server.child(s.server, NodeWire.Server.Registry)
     supervisor = NodeWire.Server.child(s.server, DynamicSupervisor)
 
-    case DynamicSupervisor.start_child(supervisor, {NodeWire.Session, {s.c, registry, nil}}) do
+    # The supervisor has the sessions of all transports. This tells them apart.
+    spec =
+      Supervisor.child_spec({NodeWire.Session, {s.c, registry, nil}},
+        modules: [NodeWire.Session, transport]
+      )
+
+    case DynamicSupervisor.start_child(supervisor, spec) do
       {:ok, pid} ->
         case transport.controlling_process(link, pid) do
           :ok ->

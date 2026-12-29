@@ -5,11 +5,11 @@ defmodule NodeWire.Server do
   @doc "Builds a supervisor child spec, validating the endpoint options. See `NodeWire`."
   @spec child_spec(NodeWire.options()) :: Supervisor.child_spec()
   def child_spec(opts) do
-    c = NodeWire.Config.build(opts, :server)
+    configs = NodeWire.Config.build_all(opts, :server)
 
     %{
       id: Keyword.get(opts, :name, __MODULE__),
-      start: {__MODULE__, :start_link, [c]},
+      start: {__MODULE__, :start_link, [configs]},
       type: :supervisor
     }
   end
@@ -17,29 +17,77 @@ defmodule NodeWire.Server do
   @doc """
   Starts a linked server supervisor. Accepts the endpoint options in `NodeWire`.
 
-  Returns once the listener starts; peer authentication and readiness happen
+  Returns once it listens on every transport; peer authentication and readiness happen
   later. Invalid configuration raises. Listener startup failures return errors.
 
   Stopping the server gives messages already sent about a second to arrive, and tells the
-  clients, which then have the reason `:server_shutdown`.
+  clients, which then have the reason `:server_shutdown`. Transports stop one after the
+  other.
   """
   @spec start_link(NodeWire.options()) :: Supervisor.on_start()
-  def start_link(%NodeWire.Config{} = c),
-    do: Supervisor.start_link(__MODULE__, c, Keyword.take(c.opts, [:name]))
+  def start_link([%NodeWire.Config{} = c | _] = configs),
+    do: Supervisor.start_link(__MODULE__, configs, Keyword.take(c.opts, [:name]))
 
-  def start_link(opts), do: start_link(NodeWire.Config.build(opts, :server))
+  def start_link(opts), do: start_link(NodeWire.Config.build_all(opts, :server))
 
   @doc false
-  def init(c) do
+  def init([c | _] = configs) do
     Supervisor.init(
       [
         {NodeWire.Server.Registry, observer: c.opts[:lifecycle_observer]},
-        {DynamicSupervisor, strategy: :one_for_one, max_children: c.limits[:max_connections]},
-        {Task.Supervisor, max_children: c.limits[:max_handshakes]},
-        {NodeWire.Server.Listener, {self(), c}}
-      ],
+        {DynamicSupervisor, strategy: :one_for_one, max_children: c.limits[:max_connections]}
+      ] ++ listeners(configs),
       strategy: :one_for_all
     )
+  end
+
+  # If the only transport fails, the whole server restarts.
+  defp listeners([c]), do: listener_children(c, nil)
+
+  # With several, only the one that failed does.
+  defp listeners(configs) do
+    for {c, index} <- Enum.with_index(configs) do
+      # Set once it has listened. This outlives the listener, unlike its state.
+      started = :atomics.new(1, [])
+
+      %{
+        id: {:transport, index, NodeWire.Transport.name(c.transport_module)},
+        start:
+          {Supervisor, :start_link, [listener_children(c, started), [strategy: :one_for_all]]},
+        type: :supervisor
+      }
+    end
+  end
+
+  # The listener finds the task supervisor beside it.
+  defp listener_children(c, started),
+    do: [
+      {Task.Supervisor, max_children: c.limits[:max_handshakes]},
+      {NodeWire.Server.Listener, {self(), c, started}}
+    ]
+
+  # In the order in which they were configured. The name is nil if there is only one.
+  defp transports(server) do
+    children = Supervisor.which_children(server)
+
+    case for({{:transport, index, name}, pid, _, _} <- children, do: {index, name, pid}) do
+      [] ->
+        [{nil, child(server, NodeWire.Server.Listener)}]
+
+      transports ->
+        for {_, name, pid} <- Enum.sort(transports),
+            do: {name, is_pid(pid) && child(pid, NodeWire.Server.Listener)}
+    end
+  end
+
+  @doc false
+  def listener(server, transport) do
+    transports = transports(server)
+
+    case Enum.find(transports, hd(transports), fn {name, _} -> name == transport end) do
+      {_, pid} when is_pid(pid) -> pid
+      _ -> exit(:not_listening)
+    end
   end
 
   @doc false
@@ -69,10 +117,18 @@ defmodule NodeWire.Server do
   @doc """
   Returns the bound port, TCP for TLS or UDP for QUIC; useful with port 0.
 
-  Exits if the listener is unavailable.
+  Give the transport, `:tls` or `:quic`, if the server uses both. The default is the one
+  listed first. Raises if the server doesn't use that transport, and exits if it isn't
+  listening at the moment.
   """
-  @spec port(Supervisor.supervisor()) :: :inet.port_number()
-  def port(server), do: GenServer.call(child(server, NodeWire.Server.Listener), :port)
+  @spec port(Supervisor.supervisor(), :tls | :quic | nil) :: :inet.port_number()
+  def port(server, transport \\ nil) do
+    case GenServer.call(listener(server, transport), {:port, transport}) do
+      {:ok, port} -> port
+      {:error, :not_listening} -> exit(:not_listening)
+      {:error, :unknown} -> raise ArgumentError, "the server doesn't use #{inspect(transport)}"
+    end
+  end
 
   @doc """
   Makes new connections use the certificate and key files as they are now.
@@ -83,10 +139,18 @@ defmodule NodeWire.Server do
   On QUIC, returns an error and keeps the current certificate if the files can't be used.
   On TLS, the files aren't checked, and Erlang's certificate cache is cleared for the whole
   node. Exits if the listener is unavailable.
+
+  If the server uses both, it tries both, and returns the first error. That is
+  `:not_listening` for a transport that failed and hasn't recovered yet.
   """
   @spec reload_certs(Supervisor.supervisor()) :: :ok | {:error, term()}
-  def reload_certs(server),
-    do: GenServer.call(child(server, NodeWire.Server.Listener), :reload_certs)
+  def reload_certs(server) do
+    results = for {_, pid} <- transports(server), do: reload_listener(pid)
+    Enum.find(results, :ok, &(&1 != :ok))
+  end
+
+  defp reload_listener(pid) when is_pid(pid), do: GenServer.call(pid, :reload_certs)
+  defp reload_listener(_), do: {:error, :not_listening}
 
   @doc """
   Sends a declared message to an authenticated identity.

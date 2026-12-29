@@ -17,6 +17,31 @@ public API and behavior; internal refactors are included when they affect users.
 - Functions and modules hidden from the API documentation are implementation
   details and are not covered by the public API compatibility policy.
 
+## 0.2.2 - Unreleased
+
+### Added
+
+- One server can accept both TLS and QUIC clients: `transport: [tls: [...], quic: [...]]`.
+  They share one list of identities, so `NodeWire.Server.send/4` finds an agent on either.
+  If one transport fails, agents on the other stay connected. See
+  [Using both](guides/transports.md#using-both).
+- `NodeWire.Server.port/2` returns the port of a given transport.
+- A client can fall back to another transport if it can't reach the server, for example
+  where UDP is blocked: `transport: [quic: [...], tls: [...]]`. With a single transport,
+  nothing changes. See [Falling back](guides/transports.md#falling-back). The new telemetry
+  event `:transport_fallback` reports it.
+
+### Changed
+
+- When a handler returns `{:stop, reason, state}`, the other side gets the reason `:normal`
+  instead of `:transport_closed`. Clients reconnect as before, unless their
+  `:reconnect_policy` makes `:normal` permanent.
+
+### Fixed
+
+- On TLS, messages sent just before a handler returned `{:stop, reason, state}` could be
+  lost if the other side was sending at that moment.
+
 ## 0.2.1
 
 ### Added

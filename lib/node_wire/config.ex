@@ -56,6 +56,30 @@ defmodule NodeWire.Config do
     :max_receive_bytes
   ]
 
+  # One for each transport, because some defaults depend on it.
+  def build_all(opts, role) do
+    transports = opts |> Keyword.fetch!(:transport) |> List.wrap()
+    if transports == [], do: raise(ArgumentError, "a #{role} needs at least one transport")
+
+    configs =
+      for transport <- transports do
+        # With both, this is meant for TLS. QUIC alone refuses it.
+        opts =
+          if length(transports) > 1 and match?({:quic, _}, transport),
+            do: Keyword.delete(opts, :tcp_user_timeout_ms),
+            else: opts
+
+        opts |> Keyword.put(:transport, transport) |> build(role)
+      end
+
+    modules = Enum.map(configs, & &1.transport_module)
+
+    if Enum.uniq(modules) != modules,
+      do: raise(ArgumentError, "a #{role} can use each transport only once")
+
+    configs
+  end
+
   def build(opts, role) do
     check_options!(opts, role)
     protocols = NodeWire.Negotiation.validate!(Keyword.fetch!(opts, :protocols))

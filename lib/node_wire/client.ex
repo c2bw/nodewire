@@ -5,8 +5,8 @@ defmodule NodeWire.Client do
   @doc "Builds a child spec, validating the endpoint options. See `NodeWire`."
   @spec child_spec(NodeWire.options()) :: Supervisor.child_spec()
   def child_spec(opts) do
-    c = NodeWire.Config.build(opts, :client)
-    %{id: Keyword.get(opts, :name, __MODULE__), start: {__MODULE__, :start_link, [c]}}
+    configs = NodeWire.Config.build_all(opts, :client)
+    %{id: Keyword.get(opts, :name, __MODULE__), start: {__MODULE__, :start_link, [configs]}}
   end
 
   @doc """
@@ -16,15 +16,18 @@ defmodule NodeWire.Client do
   configuration raises; observe `status/1` for subsequent connection failures.
   Handler state is initialized afresh on every connection attempt.
 
+  With several transports, each attempt [tries them in order](transports.html#falling-back)
+  until the server can be reached.
+
   Stopping the client gives messages already sent about a second to arrive, and the server
   gets the reason `:client_shutdown`.
   They may be lost if it is killed instead.
   """
   @spec start_link(NodeWire.options()) :: GenServer.on_start()
-  def start_link(%NodeWire.Config{} = c),
-    do: GenServer.start_link(__MODULE__, c, Keyword.take(c.opts, [:name]))
+  def start_link([%NodeWire.Config{} = c | _] = configs),
+    do: GenServer.start_link(__MODULE__, configs, Keyword.take(c.opts, [:name]))
 
-  def start_link(opts), do: start_link(NodeWire.Config.build(opts, :client))
+  def start_link(opts), do: start_link(NodeWire.Config.build_all(opts, :client))
 
   @doc """
   Sends through the current connection; returns `:not_connected` if unavailable.
@@ -84,13 +87,19 @@ defmodule NodeWire.Client do
   def reconnect(client), do: GenServer.call(client, :reconnect)
 
   @doc false
-  def init(c) do
+  def init([c | _] = configs) do
     # So that terminate/2 runs when a supervisor stops the client.
     Process.flag(:trap_exit, true)
 
     {:ok,
      %{
+       # One for each transport, in the order to try them
+       configs: configs,
        c: c,
+       # Those left in this attempt
+       fallbacks: [],
+       # Whether this transport connected, even if the handshake then failed
+       reached: false,
        pid: nil,
        conn: nil,
        timer: nil,
@@ -106,10 +115,13 @@ defmodule NodeWire.Client do
   @doc false
   def handle_continue(:connect, s), do: {:noreply, connect(s)}
 
-  defp connect(s) do
-    {:ok, pid} = NodeWire.Session.start({s.c, nil, self()})
+  defp connect(s), do: connect(s, s.configs)
+
+  defp connect(s, [c | fallbacks]) do
+    {:ok, pid} = NodeWire.Session.start({c, nil, self()})
     Process.monitor(pid)
-    arm(%{s | pid: pid, conn: nil, reason: nil, connected_at: nil}, s.c.tls_timeout)
+    s = %{s | c: c, fallbacks: fallbacks, reached: false}
+    arm(%{s | pid: pid, conn: nil, reason: nil, connected_at: nil}, c.tls_timeout)
   end
 
   defp arm(s, ms) do
@@ -142,7 +154,7 @@ defmodule NodeWire.Client do
   @doc false
   def handle_info({:tls_connected, pid}, %{pid: pid} = s) do
     Process.cancel_timer(s.timer)
-    {:noreply, arm(s, s.c.handshake_timeout)}
+    {:noreply, arm(%{s | reached: true}, s.c.handshake_timeout)}
   end
 
   def handle_info({:session, pid, conn}, %{pid: pid} = s) do
@@ -164,14 +176,20 @@ defmodule NodeWire.Client do
     conn = s.conn || NodeWire.Config.conn(s.c)
     s = %{s | pid: nil, conn: nil, reason: s.reason || :transport_closed}
 
-    if s.enabled and s.c.reconnect[:enabled] and retry?(s.reason, s.c) do
-      attempt = attempts(s)
-      NodeWire.Events.emit(:reconnect_scheduled, conn, s.reason)
-      delay = retry_delay(attempt, s.c.reconnect)
-      Process.send_after(self(), {:retry, s.generation}, delay)
-      {:noreply, %{s | attempts: attempt + 1}}
-    else
-      {:noreply, s}
+    cond do
+      s.enabled and fall_back?(s) ->
+        NodeWire.Events.emit(:transport_fallback, conn, s.reason)
+        {:noreply, connect(s, s.fallbacks)}
+
+      s.enabled and s.c.reconnect[:enabled] and retry?(s.reason, s.c) ->
+        attempt = attempts(s)
+        NodeWire.Events.emit(:reconnect_scheduled, conn, s.reason)
+        delay = retry_delay(attempt, s.c.reconnect)
+        Process.send_after(self(), {:retry, s.generation}, delay)
+        {:noreply, %{s | attempts: attempt + 1}}
+
+      true ->
+        {:noreply, s}
     end
   end
 
@@ -191,6 +209,11 @@ defmodule NodeWire.Client do
       do: NodeWire.Session.finish_all([pid], how),
       else: Process.exit(pid, :kill)
   end
+
+  # Only if the server couldn't be reached. Another transport wouldn't help with a refused
+  # certificate or login. Either the session or the deadline notices first that nothing answers.
+  defp fall_back?(s),
+    do: s.fallbacks != [] and not s.reached and s.reason in [:connect_failed, :handshake_timeout]
 
   # Only a policy stops retries: a client that gives up stays offline until
   # someone intervenes, even if the cause was temporary.
