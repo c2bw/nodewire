@@ -24,6 +24,7 @@ defmodule NodeWire.MixProject do
   defp deps do
     [
       {:telemetry, "~> 1.3"},
+      {:quicx, "~> 0.1.3", optional: true},
       {:ex_doc, "~> 0.40.5", only: :dev, runtime: false}
     ]
   end
