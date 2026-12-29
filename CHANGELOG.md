@@ -31,7 +31,9 @@ TLS endpoints work with 0.1.x in both directions.
   messages must stay in order. This only makes a difference on QUIC. See the "Ordering"
   guide.
 - Limits: `:max_lane_pending_messages` and `:max_lane_pending_bytes` for sends with the
-  same order and key, and `:max_lanes` and `:max_receive_bytes` for QUIC.
+  same order and key, and `:max_lanes` and `:max_receive_bytes` for QUIC. On QUIC, a
+  handler's own sends wait when they exceed these or the `:max_pending_*` limits.
+- `message_order/0` on protocol modules.
 - `transport` in `NodeWire.Conn` and in the metadata of every telemetry event, and
   `order` in that of `:socket_write`, `:send_accepted` and `:message_received`.
 
@@ -42,6 +44,8 @@ TLS endpoints work with 0.1.x in both directions.
 - `:socket_write` telemetry measures until the transport accepts the message.
 - When a send closes the connection, its caller gets the error before
   `handle_disconnect/3` runs and before the socket closes.
+- `send` and `notify` return `{:error, :stale_connection}` while a connection is closing,
+  instead of `{:error, {:outcome_unknown, :connection_lost}}`.
 - When an action returned by a callback crashes, for example because
   `handle_phase_change/4` raises, `handle_disconnect/3` receives the state that callback
   returned instead of the one before it. It now also runs if the action came from

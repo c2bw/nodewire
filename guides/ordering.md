@@ -1,8 +1,8 @@
 # Ordering
 
-Messages arrive in the order they were sent, unless you say otherwise. If a message
-doesn't need to wait for the ones before it, declare that in the protocol. On QUIC, a
-large transfer then doesn't hold up your other messages.
+On one connection, messages arrive in the order they were sent, unless you say
+otherwise. If a message doesn't need to wait for the ones before it, declare that in the
+protocol. On QUIC, a large transfer then doesn't hold up your other messages.
 
 > #### Test on QUIC {: .warning}
 >
@@ -21,6 +21,7 @@ defmodule MyApp.Wire do
   message(:chunk, id: 2, order: :files)
   message(:file_done, id: 3, order: :files)
   message(:metric, id: 4, order: :none)
+  message(:file_result, id: 5)
 end
 ```
 
@@ -30,12 +31,14 @@ A key splits a group further. With the file's name as the key, each file is in o
 and doesn't wait for the others:
 
 ```elixir
-def upload(client, name, chunks) do
-  for chunk <- chunks do
-    :ok = NodeWire.Client.send(client, {:chunk, {name, chunk}}, key: name)
-  end
+defmodule MyApp.Upload do
+  def run(client, name, chunks) do
+    for chunk <- chunks do
+      :ok = NodeWire.Client.send(client, {:chunk, {name, chunk}}, key: name)
+    end
 
-  :ok = NodeWire.Client.send(client, {:file_done, name}, key: name)
+    :ok = NodeWire.Client.send(client, {:file_done, {name, length(chunks)}}, key: name)
+  end
 end
 ```
 
@@ -53,8 +56,41 @@ A handler gives the key in its action, along with any `tag`:
 | `order: :none` | None |
 
 Nothing is promised between two rows, or between two keys. `:file_done` is in the same
-group and has the same key as its chunks, so it always arrives after them. Without its
-`order:`, it could overtake them.
+group and has the same key as its chunks, so it can't overtake them. Without its
+`order:`, it could.
+
+## Reconnects
+
+Order holds only within one connection, and nothing is sent again after a reconnect. If
+the connection is lost during an upload, chunks for which `send` returned `:ok` may be
+lost with it, while the rest and `:file_done` arrive on the next one.
+
+The receiver must therefore check that it has everything. Here `:file_done` carries the
+number of chunks, and the server compares it with what arrived:
+
+```elixir
+defmodule MyApp.ServerHandler do
+  use NodeWire.Handler
+
+  # Each connection starts with no chunks.
+  def init(_args), do: {:ok, %{}}
+
+  # authenticate/3 and validate_message/4 go here.
+
+  def handle_message({:chunk, {name, chunk}}, _conn, files),
+    do: {:noreply, Map.update(files, name, [chunk], &[chunk | &1])}
+
+  def handle_message({:file_done, {name, count}}, _conn, files) do
+    {chunks, files} = Map.pop(files, name, [])
+    # When complete, Enum.reverse(chunks) is the file.
+    result = if length(chunks) == count, do: :complete, else: :incomplete
+    {:noreply, files, [{:send, {:file_result, {name, result}}}]}
+  end
+end
+```
+
+The agent uploads the file again if the result is `:incomplete`, or if none comes, since
+`:file_done` and the result can be lost too.
 
 ## Keys
 
@@ -75,19 +111,22 @@ Some points keep their order whatever you declare, so that messages can't overta
 - Everything sent outside the ready phase is in order.
 - Everything sent before the sender enters or leaves its ready phase arrives before
   anything sent afterwards.
-- Messages with an `order:` wait until the receiver has been ready once, or until the
-  sender leaves its ready phase or closes.
-- Messages sent before a `:close` action or `NodeWire.Server.disconnect/3` arrive first,
-  if they can within a second.
+- On QUIC, messages with an `order:` wait until the receiver has been ready once, or
+  until the sender leaves its ready phase or closes. On TLS nothing waits: each message
+  is checked against the receiver's phase as it arrives.
+- Messages sent before a `:close` action or `NodeWire.Server.disconnect/3` go first. On
+  QUIC, they have a second to get across. The other side handles those that arrived
+  before it closes, however long its handler takes.
 
-A stalled transfer therefore holds up ordinary messages only when the sender leaves its
-ready phase or closes the connection.
+On QUIC, a stalled transfer therefore holds up ordinary messages only when the sender
+leaves its ready phase or closes the connection.
 
 ## Many keys at once
 
 On QUIC, each group and key being sent uses a *lane* of its own, and all `:none`
-messages share up to four. The receiver allows 16 at a time, not counting the one for
-messages without an `order:`. Change that on the receiving endpoint:
+messages share up to four. Each side can use 16 at a time, not counting the one for
+messages without an `order:`. If the two sides have different limits, the lower one
+applies, so change it on both:
 
 ```elixir
 limits: [max_lanes: 32]

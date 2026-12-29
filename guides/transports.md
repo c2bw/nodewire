@@ -80,7 +80,7 @@ again later.
 | File names | Strings or charlists | Strings |
 | IPv6 server | `:inet6` | `ip: "::"`; on Linux this accepts IPv4 too |
 | IPv6 client | `:inet6` | Automatic |
-| Require client certificates | `verify: :verify_peer, fail_if_no_peer_cert: true` | `verify_client: :required` |
+| Require client certificates | `verify: :verify_peer, fail_if_no_peer_cert: true`, with `cacertfile` | `verify_client: :required`, with `cacertfile` |
 | Notice a vanished peer | `tcp_user_timeout_ms` | `max_idle_timeout` |
 | Use a renewed certificate | Replace the files | Replace the files and restart the server |
 
@@ -108,19 +108,30 @@ If the two sides set different values for `max_idle_timeout`, the lower one coun
 Clients send a packet every 10 seconds to keep quiet connections open. Keep
 `keep_alive_interval` well below the idle timeout.
 
-**`send_timeout_ms`** limits a whole message on TLS. On QUIC it means "no progress for
-this long": messages are written in pieces of up to 256 KiB, and each must be accepted
-in time. Large messages on slow links rarely need a higher value.
+**`send_timeout_ms`** limits a whole message on TLS. On QUIC, it limits how long the
+connection may go without progress: a send fails, and closes the connection, only when
+no part of any message has been accepted for that long. Heartbeats don't count. A large
+message can therefore take much longer than this, and so can one that waits while others
+get through.
+
+After a lost packet, a slow link can go without progress until everything queued in its
+routers has drained. Set `send_timeout_ms` above that queueing delay plus a round trip,
+with a margin. For example, a link of 40 KB/s with a 256 KiB queue takes 6.5 seconds to
+drain, and pauses of up to 8.5 seconds were seen on one. The default of 5 seconds is too
+short there.
 
 ## If one side is ready first
 
-Messages with an `order:` wait until the receiver is ready. Only about 1 MiB of each
-lane (`stream_window`) can be on its way until then. If more is sent, and the receiver
-takes longer than `send_timeout_ms` to become ready, the connection closes with
-`:transport_closed`.
+On QUIC, messages with an `order:` wait until the receiver is ready. Until then, only
+about 1 MiB (`stream_window`) can be on its way for each [group and
+key](ordering.md#many-keys-at-once). If more is sent, and no other message makes progress
+for `send_timeout_ms`, the connection closes with `:transport_closed`.
 
-If one side's setup is much slower, wait for a message that says it is ready before
-sending it large data.
+On TLS, messages don't wait. One that the receiver's current phase doesn't allow closes
+the connection.
+
+On either, if one side's setup is much slower, wait for a message that says it is ready
+before sending it large data.
 
 ## Memory
 
@@ -136,20 +147,37 @@ reservations, and a quiet connection stays far below them:
 | Sent, but not yet confirmed | 18 MiB | `connection_window` in `options` |
 
 The limits count message bytes. Incoming buffers can take about 1.5 times as much
-memory. A handler's own sends are [limited separately](sending-messages.md#queue-limits).
+memory. A handler's own sends are [counted separately](sending-messages.md#queue-limits),
+up to the same limits, so together with those of `send` they can reach about twice the
+amount.
 
 `connection_window` must be at least `(max_lanes + 2) * stream_window`, which is also
-its default, so lower one of those two instead:
+its default, so lower one of those two instead, on both sides:
 
 ```elixir
+# Server
 transport: {:quic, [port: 5000, options: [
   certfile: "server.pem", keyfile: "server.key", stream_window: 256 * 1024
+]]},
+limits: [max_lanes: 8, max_receive_bytes: 16 * 1024 * 1024]
+
+# Client
+transport: {:quic, [host: "agents.example.com", port: 5000, options: [
+  cacertfile: "ca.pem", stream_window: 256 * 1024
 ]]},
 limits: [max_lanes: 8, max_receive_bytes: 16 * 1024 * 1024]
 ```
 
 This lowers the first limit to 2.5 MiB and the second to 16 MiB. The cost is speed on
-distant links, because a lane can receive only one `stream_window` per round trip.
+distant links, because each group and key can receive only one `stream_window` per round
+trip.
+
+> #### Use the same values on both sides {: .warning}
+>
+> Give both sides the same `max_lanes` and `stream_window`. The lower `max_lanes` applies
+> to both. If the other side's `stream_window` is larger than yours, a few stalled
+> transfers can use up all the room you have for sending. Heartbeats are then delayed,
+> and the connection may close.
 
 ## Exposed servers
 
@@ -163,7 +191,7 @@ If untrusted machines can reach the server:
 
 - Keep `authenticate/3` fast.
 - Lower `max_connections` and `max_handshakes` to what you need. Both default to 1,024.
-- Lower `stream_window` or `max_lanes`, as shown above.
+- Lower `stream_window` or `max_lanes` on both sides, as shown above.
 
 The data is never handled, and a client that is refused or takes longer than the
 handshake's `timeout_ms` is dropped along with it.
@@ -190,4 +218,9 @@ send to it.
   certificate error.
 - Clients that stall while connecting, or that `quicx` turns away because of
   `max_handshakes`, emit no `:connection_refused` [event](telemetry.md).
-- If both sides close at the same moment, each may wait up to a second for the other.
+- The side that closes waits up to a second for the other, which first handles the
+  messages it has received. If both close at the same moment, each may wait the full
+  second.
+- If `quicx` loses a server's socket, the server's processes are restarted, which closes
+  its connections. With `port: 0` it then has a new port, so call
+  `NodeWire.Server.port/1` again.

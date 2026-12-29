@@ -47,7 +47,7 @@ Each send emits `:send_attempted` when it is handed to the transport. `:socket_w
 follows once the transport has accepted or failed to write it, and its `duration`
 covers the time between them, including any wait behind other messages. Then comes
 `:send_accepted` or `:send_ambiguous`. A send that is lost because its connection ends
-emits nothing after `:send_attempted`.
+may emit nothing after `:send_attempted`.
 
 ## Lifecycle events
 

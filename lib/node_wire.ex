@@ -43,7 +43,8 @@ defmodule NodeWire do
     * `:send_timeout_ms` — 5,000; how long one socket write, including a
       heartbeat, may block before the connection closes. Raise it to send large
       messages over slow links; see [Sending messages](sending-messages.html). On
-      QUIC, how long a message being written may make no progress.
+      QUIC, how long the connection may go without any part of a message being
+      accepted; see [Choosing a transport](transports.html#timeouts).
     * `:tcp_user_timeout_ms` — client, TLS on Linux only; raises with QUIC. How
       long sent data may go unacknowledged before the connection closes. Defaults to
       30,000, or `:send_timeout_ms` if larger. `nil` leaves it to the operating system. See
@@ -87,9 +88,10 @@ defmodule NodeWire do
   one group and key, those without an `:order`, or all with `order: :none`. On TLS, a
   lane limit you don't set is raised to match a larger limit for the connection.
 
-  `:max_lanes` is how many lanes the peer may use at a time, at most 1,024. Its default
-  lane, for messages without an `:order`, isn't counted, and `order: :none` messages use
-  up to four. `:max_receive_bytes` limits the incoming messages held for the counted
+  `:max_lanes` is how many lanes each side may use at a time, at most 1,024. The lower
+  value of the two endpoints applies, so set the same on both. The lane for messages
+  without an `:order` isn't counted, and `order: :none` messages use up to four.
+  `:max_receive_bytes` limits the incoming messages held for the counted
   lanes, and can't be less than `:max_packet_bytes`. Both have no effect on TLS.
 
   Unknown limit names raise `ArgumentError`. A client also raises if its protocols
@@ -97,9 +99,9 @@ defmodule NodeWire do
   both endpoints.
 
   A request above `:max_pending_bytes` or `:max_lane_pending_bytes` always returns
-  `{:error, :busy}`. The JSON
-  codec has further fixed bounds. See [Sending messages](sending-messages.html)
-  for how these limits interact.
+  `{:error, :busy}`. A handler's own sends are counted separately against the same
+  limits, and wait instead. The JSON codec has further fixed bounds. See
+  [Sending messages](sending-messages.html) for how these limits interact.
   """
 
   @typedoc "A declared message name and its application payload."
@@ -134,7 +136,11 @@ defmodule NodeWire do
            | :max_connections
            | :max_handshakes
            | :max_pending_messages
-           | :max_pending_bytes, pos_integer()}
+           | :max_pending_bytes
+           | :max_lane_pending_messages
+           | :max_lane_pending_bytes
+           | :max_lanes
+           | :max_receive_bytes, pos_integer()}
         ]
   @typedoc "Shared endpoint configuration; role-specific requirements are described above."
   @type options :: [

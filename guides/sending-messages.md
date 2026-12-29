@@ -56,10 +56,24 @@ The last row keeps one stalled transfer from using up the whole allowance. Messa
 without an `order:` count as one group, and so do `:none` messages. Notifications only
 count toward the total, until their `handle_info/3` callback finishes.
 
-Actions returned by handlers don't count. On QUIC, a handler that has more than 256
-messages or 16 MiB of its own waiting in one group and key is held until some are
-written, and its connection handles nothing else meanwhile. Nothing limits them across
-keys, so don't return a lot of data under many different keys at once.
+Messages sent by a handler's actions are counted separately, so together the two can
+reach about twice these amounts. They never get `:busy`. On QUIC, the action that goes
+over a limit waits until enough has been written, and the connection handles nothing
+else meanwhile. On TLS, every action waits until its message is written.
+
+While a handler waits:
+
+- Its connection sends no heartbeats. If that lasts longer than the other side's
+  `receive_timeout_ms` (30 seconds by default on servers), the other side may close the
+  connection with `:heartbeat_timeout`.
+- It reads nothing. If the handlers on both sides wait at once, neither gets anywhere,
+  and the connection closes after `send_timeout_ms`.
+- If the connection is lost, messages it has received but not yet handled are dropped.
+
+So on slow links, don't return large replies as actions. Send them from another process
+with `NodeWire.Client.send/3` or `NodeWire.Server.send/4`, which on QUIC leaves the
+connection free. On TLS any large write blocks it, whoever sends it, so
+[more care is needed](#large-messages-on-slow-links).
 
 [All options](https://hexdocs.pm/node_wire/NodeWire.html#module-limits) lists the settings.
 
