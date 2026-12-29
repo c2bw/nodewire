@@ -117,8 +117,7 @@ get through.
 After a lost packet, a slow link can go without progress until everything queued in its
 routers has drained. Set `send_timeout_ms` above that queueing delay plus a round trip,
 with a margin. For example, a link of 40 KB/s with a 256 KiB queue takes 6.5 seconds to
-drain, and pauses of up to 8.5 seconds were seen on one. The default of 5 seconds is too
-short there.
+drain, so the default of 5 seconds is too short there.
 
 ## If one side is ready first
 

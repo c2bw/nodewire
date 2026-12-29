@@ -75,7 +75,7 @@ defmodule MyApp.ServerHandler do
   # Each connection starts with no chunks.
   def init(_args), do: {:ok, %{}}
 
-  # authenticate/3 and validate_message/4 go here.
+  # Add authenticate/3 and validate_message/4, as in "Getting started".
 
   def handle_message({:chunk, {name, chunk}}, _conn, files),
     do: {:noreply, Map.update(files, name, [chunk], &[chunk | &1])}
@@ -86,6 +86,10 @@ defmodule MyApp.ServerHandler do
     result = if length(chunks) == count, do: :complete, else: :incomplete
     {:noreply, files, [{:send, {:file_result, {name, result}}}]}
   end
+
+  # Use the agent's other messages here.
+  def handle_message({name, _payload}, _conn, files) when name in [:result, :metric],
+    do: {:noreply, files}
 end
 ```
 
@@ -116,7 +120,9 @@ Some points keep their order whatever you declare, so that messages can't overta
   is checked against the receiver's phase as it arrives.
 - Messages sent before a `:close` action or `NodeWire.Server.disconnect/3` go first. On
   QUIC, they have a second to get across. The other side handles those that arrived
-  before it closes, however long its handler takes.
+  before it closes. No more heartbeats reach it, though, so if its handler needs longer
+  than `receive_timeout_ms` (30 seconds by default on servers), it closes with
+  `:heartbeat_timeout` and drops the rest. On QUIC this can take somewhat longer.
 
 On QUIC, a stalled transfer therefore holds up ordinary messages only when the sender
 leaves its ready phase or closes the connection.

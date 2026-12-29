@@ -122,8 +122,11 @@ receiver would close the connection.
 4. A graceful close is also an ordering point: messages sent before it arrive first,
    if they can within the close deadline. The receiver handles everything that arrived
    before it reports the closure, with the peer's reason, as on TLS. Closing therefore
-   takes as long as its handlers need. The exception is a handler that is waiting at a
-   send limit when the connection is lost: messages it hasn't handled are dropped.
+   takes as long as its handlers need, with two exceptions that drop the messages not yet
+   handled. One is a handler that is waiting at a send limit when the connection is lost.
+   The other is a backlog that outlasts `receive_timeout_ms`: no more heartbeats arrive, so
+   the connection ends with `:heartbeat_timeout`. On TLS that is about when the limit
+   passes. On QUIC it can be later, by an amount that varies.
 
 ### Sending
 
