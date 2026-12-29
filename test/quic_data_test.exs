@@ -395,6 +395,32 @@ defmodule NodeWire.QuicDataTest do
     Task.await(heartbeats)
   end
 
+  for bytes <- [1_024, 8_192], wait <- [false, true] do
+    @tag bytes: bytes, wait: wait
+    test "a peer reading #{bytes} bytes at a time#{if wait, do: " while await/1 waits"}",
+         %{bytes: bytes, wait: wait} do
+      %{conn: raw, server: server} =
+        raw(config: [send_timeout_ms: 500], options: [stream_window: 8_192])
+
+      ref = send_message(server, :default, :binary.copy("a", 200_000))
+      if wait, do: await(server)
+      {:ok, stream} = Quicx.accept_stream(raw)
+      hold(stream)
+
+      # 5 KB within the time limit is too little, 40 KB is enough.
+      for _ <- 1..14 do
+        read(stream, bytes)
+        Process.sleep(100)
+      end
+
+      cond do
+        bytes == 8_192 -> refute_received _
+        wait -> assert_received {:awaited, _, [{:closed, :transport_closed}]}
+        true -> assert_received {:server, {:send_failed, ^ref}}
+      end
+    end
+  end
+
   test "a callback that takes longer than the time limit doesn't fail a write" do
     %{conn: raw, server: server} = raw(config: [send_timeout_ms: 200])
     ref = send_message(server, :default, :binary.copy("a", 3_000_000))
@@ -454,6 +480,39 @@ defmodule NodeWire.QuicDataTest do
     quic = call(server, &{&1.quic, &1})
     send(server, {:nodewire_quic, quic, :wake})
     refute_receive {:server, _}, 100
+  end
+
+  test "a local close is reported after what had been read, without waiting for more" do
+    %{conn: raw, server: server} = raw()
+    run(server, &Map.put(&1, :demand, false))
+    open(raw, lane(0, ["1", "2"]))
+    Process.sleep(100)
+
+    run(server, fn conn ->
+      Quicx.close(conn.quic)
+      {:ok, conn} = QUIC.send_control(conn, "heartbeat")
+      QUIC.next(conn)
+    end)
+
+    assert receive_frames(:server, 2) == ["1", "2"]
+    assert_receive {:server, {:closed, :transport_closed}}, 500
+  end
+
+  test "a loss is reported even if quicx never answers a read" do
+    %{conn: raw, server: server} = raw()
+    run(server, &Map.put(&1, :demand, false))
+    :ok = Quicx.close(raw)
+    Process.sleep(200)
+    run(server, &QUIC.next(%{&1 | reads: MapSet.new([99])}))
+    refute_receive {:server, _}, 500
+
+    # Heartbeats go on meanwhile, and fail.
+    for _ <- 1..20 do
+      run(server, &elem(QUIC.send_control(&1, "heartbeat"), 1))
+      Process.sleep(100)
+    end
+
+    assert_received {:server, {:closed, :transport_closed}}
   end
 
   test "a flood of messages can't prolong a close or a wait" do
