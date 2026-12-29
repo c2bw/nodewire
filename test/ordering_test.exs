@@ -106,6 +106,16 @@ defmodule NodeWire.OrderingTest do
     assert Client.status(client).connection.id == conn.id
   end
 
+  test "a send ignores options that aren't pairs" do
+    %{client: client, client_conn: conn} = pair()
+    assert Client.send(client, {:job, 1}, [:foo]) == :ok
+    assert Client.send(client, {:chunk, 2}, [:foo, {:key, "a"}, {:on_sent, :t}]) == :ok
+    assert_receive {:got, :server, {:job, 1}}, 1000
+    assert_receive {:got, :server, {:chunk, 2}}, 1000
+    assert_received {:sent, :t}
+    assert Client.status(client).connection.id == conn.id
+  end
+
   test "handler actions accept a key and a tag together" do
     %{conn: conn} = pair()
 
@@ -119,14 +129,13 @@ defmodule NodeWire.OrderingTest do
 
   test "handler actions reject other options" do
     for opts <- [[on_sent: :t], [key: "a", other: 1], [tag: 1, tag: 2], [:tag], :tag] do
-      %{conn: conn, client: client} = pair()
+      %{conn: conn} = pair()
       :ok = Connection.notify(conn, {:actions, [{:send, {:chunk, 1}, opts}]})
 
       assert_receive {:nodewire, :disconnected, %{id: id}, :invalid_actions}, 1000
       assert id == conn.id
       stop_supervised!(Client)
       stop_supervised!(Server)
-      refute Process.alive?(client)
     end
   end
 

@@ -245,10 +245,10 @@ defmodule NodeWire.PendingSendTest do
     assert Task.await(task) == :ok
   end
 
-  test "ordering points follow the ready phase" do
+  test "ordering points and lanes follow the ready phase" do
     states = %{setup: policy([:ready]), ready: policy([:draining]), draining: policy([])}
 
-    %{owner: owner, client_conn: conn} =
+    %{client: client, owner: owner, client_conn: conn} =
       pair(phases: [initial: :setup, ready: :ready, states: states])
 
     assert TestTransport.calls(owner) == []
@@ -258,5 +258,10 @@ defmodule NodeWire.PendingSendTest do
       TestTransport.calls(owner) ==
         [{:ordering_point, :enter}, :allow_lanes, {:ordering_point, :leave}]
     end)
+
+    # Outside ready, the message goes on the default lane instead.
+    TestTransport.stall(owner, @files)
+    assert Client.send(client, {:chunk, 1}) == :ok
+    assert_receive {:got, :server, {:chunk, 1}}, 1000
   end
 end

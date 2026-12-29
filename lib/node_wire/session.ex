@@ -211,8 +211,10 @@ defmodule NodeWire.Session do
     # Callback exceptions after a write must always be reported as ambiguous.
     result =
       try do
+        # Elements that aren't pairs are ignored.
+        key = for {:key, key} <- opts, do: {:key, key}
         tag = for {:on_sent, tag} <- opts, do: {:tag, tag}
-        outgoing(s, message, Keyword.take(opts, [:key]) ++ tag, {from, token})
+        outgoing(s, message, key ++ tag, {from, token})
       rescue
         _ -> callback_failed(s, from)
       catch
