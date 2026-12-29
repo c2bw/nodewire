@@ -62,6 +62,9 @@ The delay starts over once a connection has lasted at least `interval_ms`. Set
 | `:application_rejected` | Your handler returned `{:stop, reason, state}` or refused to connect |
 | A `NodeWire.Error` | A message was rejected or a callback crashed |
 
+On the server, `handle_disconnect/3` gets `:client_shutdown` when the client was stopped, or
+told to disconnect or reconnect.
+
 ### Giving up
 
 To stop retrying after a particular reason, mark it as permanent:
@@ -75,7 +78,8 @@ reconnect_policy: %{authentication_failed: :permanent, maintenance: :permanent}
 - A handler can use its own reason, such as `:maintenance` above, by returning
   `{:stop, :maintenance, state}`. Reasons not in the policy become
   `:application_rejected`. The other side only sees `:transport_closed`. Messages sent
-  before the stop still arrive if they can within about a second.
+  before the stop still arrive if they can within about a second, but on TLS they can be
+  lost if the other side is sending at that moment. Return a `:close` action to avoid that.
 
 Clients retry after `:server_shutdown` like after any other reason. Don't make it
 permanent if your server comes back after a deploy, or its agents will stay offline.

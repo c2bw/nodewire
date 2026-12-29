@@ -13,3 +13,18 @@ exclude =
 
 ExUnit.start(exclude: exclude)
 Logger.configure(level: :warning)
+
+# The first connection loads much of Erlang's TLS code, which can take longer on
+# a busy machine than tests wait.
+{:ok, server} = NodeWire.Server.start_link(NodeWire.TestTLS.server_opts(self()))
+port = NodeWire.Server.port(server)
+{:ok, client} = NodeWire.Client.start_link(NodeWire.TestTLS.client_opts(self(), port))
+
+receive do
+  {:nodewire, :ready, _, _} -> :ok
+after
+  30_000 -> raise "the first connection failed"
+end
+
+GenServer.stop(client)
+Supervisor.stop(server)

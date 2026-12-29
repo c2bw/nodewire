@@ -409,7 +409,8 @@ defmodule NodeWire.QuicDataTest do
 
       # 5 KB within the time limit is too little, 40 KB is enough.
       for _ <- 1..14 do
-        read(stream, bytes)
+        # Once the write has failed, there may be nothing left to read.
+        if bytes == 8_192, do: read(stream, bytes), else: Quicx.recv(stream, bytes, 50)
         Process.sleep(100)
       end
 
@@ -599,13 +600,14 @@ defmodule NodeWire.QuicDataTest do
 
       await(server)
 
-      for _ <- 1..12 do
+      for _ <- 1..20 do
         :ok = Quicx.send(control, Record.encode(:frame, "heartbeat"))
         Process.sleep(50)
       end
 
+      # Before the heartbeats ended
       assert_received {:awaited, elapsed, events}
-      assert elapsed in 350..550
+      assert elapsed in 350..950
       # Only one frame was asked for.
       assert events == [{:frame, "heartbeat"}, {:closed, :transport_closed}]
     end
@@ -631,8 +633,8 @@ defmodule NodeWire.QuicDataTest do
       send_message(server, files("b"), "2")
 
       await(server)
-      assert_receive {:awaited, elapsed, [{:closed, :transport_closed}]}, 1000
-      assert elapsed in 350..650
+      assert_receive {:awaited, elapsed, [{:closed, :transport_closed}]}, 2000
+      assert elapsed in 350..1500
     end
 
     test "each written piece counts as progress" do

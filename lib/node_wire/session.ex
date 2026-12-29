@@ -12,10 +12,9 @@ defmodule NodeWire.Session do
   def start(arg), do: GenServer.start(__MODULE__, arg)
 
   @doc """
-  Ends sessions once their peers have received what was sent, and kills those that take
-  too long. With `:stopped`, their handlers' `handle_disconnect/3` runs, with `:killed` and
-  `:server_shutdown` it doesn't. The latter also tells the peers. Returns when all have
-  ended.
+  Tells the peers that this side is leaving, and ends the sessions once the peers have
+  received what was sent. Kills those that take too long. With `:stopped`, their handlers'
+  `handle_disconnect/3` runs, with `:killed` it doesn't. Returns when all have ended.
   """
   def finish_all(pids, how) do
     monitors =
@@ -155,17 +154,11 @@ defmodule NodeWire.Session do
 
   # From finish_all/2. The client or server waits, so that no successor is refused because this
   # connection still has its identity.
-  def handle_info({:nw_finish, :stopped}, s), do: stop(:transport_closed, finish(s))
+  def handle_info({:nw_finish, :stopped}, s), do: stop(:transport_closed, leave(s))
 
-  def handle_info({:nw_finish, how}, s) do
-    # A client that is still negotiating wouldn't understand a CLOSE.
-    s =
-      if how == :server_shutdown and s.negotiated,
-        do: s |> goodbye(how) |> elem(1),
-        else: finish(s)
-
+  def handle_info({:nw_finish, :killed}, s) do
     close_admission(s)
-    {:stop, :normal, s |> answer_callers() |> close()}
+    {:stop, :normal, s |> leave() |> answer_callers() |> close()}
   end
 
   # The client was killed or crashed. A supervisor may already be starting the next one.
@@ -976,6 +969,16 @@ defmodule NodeWire.Session do
     frame = Control.encode(:close, %{"reason" => code})
     {Control.decode_close_reason(code), %{s | goodbye: frame}}
   end
+
+  # A peer that is still sending must be told. Without a CLOSE, its write would fail, and it
+  # would drop what it hasn't handled yet.
+  defp leave(%{negotiated: true} = s) do
+    {_, s} = goodbye(s, if(s.c.role == :server, do: :server_shutdown, else: :client_shutdown))
+    s
+  end
+
+  # The peer wouldn't understand a CLOSE yet.
+  defp leave(s), do: s
 
   # The handler wants to stop, so nothing is wrong with the connection.
   defp finish(s, {:stop, _, _}), do: finish(s)

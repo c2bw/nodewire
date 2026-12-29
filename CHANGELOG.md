@@ -33,6 +33,9 @@ public API and behavior; internal refactors are included when they affect users.
 - `NodeWire.Client.disconnect/1`, `NodeWire.Client.reconnect/1` and stopping a client or
   server now give messages already sent about a second to arrive, on both transports. They
   usually return at once, but can take up to 1.5 seconds if the peer is slow or gone.
+- When a client is stopped, or told to disconnect or reconnect, the server's
+  `handle_disconnect/3` and `:lifecycle_observer` get the reason `:client_shutdown` instead
+  of `:transport_closed`.
 - A TLS endpoint without a usable `:host` or `:port` raises when it is configured. Clients
   used to retry forever with `:callback_failed`.
 - A connection that exceeds the handshake's `timeout_ms` on a server now emits

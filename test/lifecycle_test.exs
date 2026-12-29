@@ -55,6 +55,33 @@ defmodule NodeWire.LifecycleTest do
     refute second.id == first.id
   end
 
+  test "a server learns that its client is leaving" do
+    server = server()
+    client = client(server)
+
+    for ending <- [:disconnect, :reconnect, :stop] do
+      assert_receive {:nodewire, :ready, %{id: id}, nil}, 2000
+
+      case ending do
+        :disconnect ->
+          eventually(fn -> Client.status(client).connection end)
+          :ok = Client.disconnect(client)
+          # For the next round
+          :ok = Client.reconnect(client)
+
+        :reconnect ->
+          eventually(fn -> Client.status(client).connection end)
+          :ok = Client.reconnect(client)
+
+        :stop ->
+          eventually(fn -> Client.status(client).connection end)
+          :ok = stop_supervised(Client)
+      end
+
+      assert_receive {:nodewire, :disconnected, %{id: ^id}, :client_shutdown}, 2000
+    end
+  end
+
   test "a client can stay away from a server that shut down" do
     server = server()
     policy = %{server_shutdown: :permanent}

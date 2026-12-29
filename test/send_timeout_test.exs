@@ -46,7 +46,8 @@ defmodule NodeWire.SendTimeoutTest do
 
   test "a server applies send_timeout_ms to accepted connections" do
     {server, _, proxy} = pair([send_timeout_ms: 200], [])
-    TestStallingProxy.stall(proxy, 1500)
+    # Preparing the payloads can take a while too.
+    TestStallingProxy.stall(proxy, 6000)
 
     results = for _ <- 1..2, do: Server.send(server, "node-01", {:command, payload()})
     assert {:error, {:outcome_unknown, :write_failed}} in results

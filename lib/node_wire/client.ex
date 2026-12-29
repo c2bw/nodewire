@@ -16,7 +16,8 @@ defmodule NodeWire.Client do
   configuration raises; observe `status/1` for subsequent connection failures.
   Handler state is initialized afresh on every connection attempt.
 
-  Stopping the client gives messages already sent about a second to arrive.
+  Stopping the client gives messages already sent about a second to arrive, and the server
+  gets the reason `:client_shutdown`.
   They may be lost if it is killed instead.
   """
   @spec start_link(NodeWire.options()) :: GenServer.on_start()
@@ -63,10 +64,10 @@ defmodule NodeWire.Client do
   @doc """
   Ends the current session and disables retries until `reconnect/1` is called.
 
-  This does not perform a graceful CLOSE exchange or run
-  `c:NodeWire.Handler.handle_disconnect/3`. Messages already sent get about a
+  The server gets the reason `:client_shutdown`. The client's
+  `c:NodeWire.Handler.handle_disconnect/3` doesn't run. Messages already sent get about a
   second to arrive, and this returns after that. If the session's own handler calls this,
-  they get no time. Exits if the client is unavailable.
+  they get no time and the server gets no reason. Exits if the client is unavailable.
   """
   @spec disconnect(GenServer.server()) :: :ok
   def disconnect(client), do: GenServer.call(client, :disconnect)
