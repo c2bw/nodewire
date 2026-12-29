@@ -108,23 +108,51 @@ If the two sides set different values for `max_idle_timeout`, the lower one coun
 Clients send a packet every 10 seconds to keep quiet connections open. Keep
 `keep_alive_interval` well below the idle timeout.
 
-**`send_timeout_ms`** limits a whole message on TLS. On QUIC, it limits how long the
-connection may go without progress: a send fails, and closes the connection, only when
-no part of any message has been accepted for that long. Heartbeats don't count. A large
-message can therefore take much longer than this, and so can one that waits while others
-get through.
+**`send_timeout_ms`** means something different on each transport:
 
-After a lost packet, a slow link can go without progress until everything queued in its
-routers has drained. Set `send_timeout_ms` above that queueing delay plus a round trip,
-with a margin. For example, a link of 40 KB/s with a 256 KiB queue takes 6.5 seconds to
-drain, so the default of 5 seconds is too short there.
+- On TLS, it limits each whole message, to 5 seconds by default. Large messages over slow
+  links need [a larger value](sending-messages.md#large-messages-on-slow-links).
+- On QUIC, it limits how long the connection may go without progress, to 15 seconds by
+  default. A message can take much longer than that. A send fails, and closes the
+  connection, only when less than 16 KiB of all messages together was accepted in that
+  time and no piece was finished. Messages are written in pieces of up to 256 KiB.
+  Heartbeats don't count.
+
+### Slow links on QUIC
+
+The receiver lets each group and key go on in steps of an eighth of `stream_window`,
+which is 128 KiB by default. Within `send_timeout_ms`, the link must carry one step for
+each one being sent. With the defaults, that takes at least:
+
+| Groups and keys being sent at once | Speed |
+| --- | --- |
+| 1 | 9 KB/s |
+| 16 | 140 KB/s |
+
+Leave a margin. If your links are slower or close to this, do one of these:
+
+- Raise `send_timeout_ms` on the side that sends.
+- Lower `stream_window` [on both sides](#memory).
+- Send fewer files or other keys at once.
+
+`send_timeout_ms` must also be longer than the link's queue takes to drain plus a round
+trip, because nothing gets through while a lost packet waits behind that queue. For
+example, 8 files at once over 40 KB/s need about 26 seconds, while a 256 KiB queue adds
+a pause of 6.5 seconds after a loss. With a margin for both:
+
+```elixir
+send_timeout_ms: 45_000
+```
+
+A higher value also means that a peer that stops reading is noticed later.
 
 ## If one side is ready first
 
 On QUIC, messages with an `order:` wait until the receiver is ready. Until then, only
 about 1 MiB (`stream_window`) can be on its way for each [group and
 key](ordering.md#many-keys-at-once). If more is sent, and no other message makes progress
-for `send_timeout_ms`, the connection closes with `:transport_closed`.
+for `send_timeout_ms` (15 seconds by default), the connection closes with
+`:transport_closed`.
 
 On TLS, messages don't wait. One that the receiver's current phase doesn't allow closes
 the connection.

@@ -40,11 +40,12 @@ defmodule NodeWire do
     * `:heartbeat` — `send_interval_ms` and `receive_timeout_ms`. Client defaults
       are 10,000 and `nil`; server defaults are `nil` and 30,000. `nil` disables
       the corresponding timer; other values must be positive integers.
-    * `:send_timeout_ms` — 5,000; how long one socket write, including a
-      heartbeat, may block before the connection closes. Raise it to send large
-      messages over slow links; see [Sending messages](sending-messages.html). On
-      QUIC, how long the connection may go without any part of a message being
-      accepted; see [Choosing a transport](transports.html#timeouts).
+    * `:send_timeout_ms` — 5,000 on TLS, 15,000 on QUIC. On TLS, how long one socket
+      write, including a heartbeat, may block before the connection closes. It covers a
+      whole message, so raise it to send large messages over slow links; see
+      [Sending messages](sending-messages.html). On QUIC, how long the connection may go
+      without progress on any message; see
+      [Choosing a transport](transports.html#timeouts).
     * `:tcp_user_timeout_ms` — client, TLS on Linux only; raises with QUIC. How
       long sent data may go unacknowledged before the connection closes. Defaults to
       30,000, or `:send_timeout_ms` if larger. `nil` leaves it to the operating system. See

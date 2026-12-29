@@ -122,7 +122,8 @@ Some points keep their order whatever you declare, so that messages can't overta
   QUIC, they have a second to get across. The other side handles those that arrived
   before it closes. No more heartbeats reach it, though, so if its handler needs longer
   than `receive_timeout_ms` (30 seconds by default on servers), it closes with
-  `:heartbeat_timeout` and drops the rest. On QUIC this can take somewhat longer.
+  `:heartbeat_timeout` and drops the rest. It may handle several more messages after the
+  limit first, especially on QUIC.
 
 On QUIC, a stalled transfer therefore holds up ordinary messages only when the sender
 leaves its ready phase or closes the connection.

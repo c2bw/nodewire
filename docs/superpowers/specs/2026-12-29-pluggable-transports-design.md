@@ -125,8 +125,18 @@ receiver would close the connection.
    takes as long as its handlers need, with two exceptions that drop the messages not yet
    handled. One is a handler that is waiting at a send limit when the connection is lost.
    The other is a backlog that outlasts `receive_timeout_ms`: no more heartbeats arrive, so
-   the connection ends with `:heartbeat_timeout`. On TLS that is about when the limit
-   passes. On QUIC it can be later, by an amount that varies.
+   the connection ends with `:heartbeat_timeout`. Several more messages may be handled
+   after the limit first, usually more of them on QUIC.
+
+### Heartbeats
+
+Before a receive timeout ends the connection, a heartbeat that is already in the mailbox,
+or held by the adapter, is counted. When the timer fires, the session goes through its
+mailbox twice more, and a heartbeat found on the way resets it. Otherwise heartbeats that arrived during a long
+callback would count for nothing. This holds on both transports.
+
+On TLS, heartbeats still wait behind messages, as in 0.1.3. A handler whose backlog
+outlasts `receive_timeout_ms` loses the connection there, also without a close.
 
 ### Sending
 
@@ -297,11 +307,18 @@ could leave the control stream with no credit, and heartbeats would then fail.
 
 `quicx` allows one write at a time per stream. The adapter queues per lane and writes in
 pieces of at most 256 KiB. A write that stops partway goes on from there. It fails, and
-closes the connection, only when no lane has had a byte accepted for `send_timeout_ms`,
-checked in steps of a tenth of it. A handler waiting at a send limit also counts a DONE as
-progress. Heartbeats never count. On QUIC the setting therefore means "no progress for this
-long", so slow links need less tuning. It must still exceed the link's queueing delay plus
-a round trip, because nothing is accepted while a lost packet is sent again. **[call]**
+closes the connection, when the connection made no progress for `send_timeout_ms`, checked
+in steps of a tenth of it. Progress means that 16 KiB were accepted across all lanes since
+the last progress, or that a piece was finished. A handler waiting at a send limit also
+counts a DONE. Heartbeats never count. There is no limit for a whole message, unlike on
+TLS. **[call]**
+
+The default is 15 seconds on QUIC, and stays 5 on TLS. The receiver returns credit in
+steps of `stream_window / 8` (128 KiB) for each lane, so a link must carry more than
+`busy lanes * stream_window / 8` in that time: about 9 KB/s for one lane and 140 KB/s for
+16. With 5 seconds, ordinary uplinks would miss that. The setting must also exceed the
+link's queueing delay plus a round trip, because nothing is accepted while a lost packet
+is sent again. The cost is that a peer that stops reading is noticed later.
 
 ### Closing
 
@@ -312,6 +329,12 @@ released before this wait, as reconnecting clients shouldn't be refused because 
 **[call]**
 
 Failures such as an invalid frame or a heartbeat timeout close immediately.
+
+When the peer or a timeout closes the connection, `quicx` still returns the data that had
+arrived. The adapter reports the loss once the session wants a frame and none can come any
+more. `quicx` doesn't report every loss, for example when it is stopped itself, so the
+adapter also checks each connection once a second. After a loss, a whole second in which a
+frame was wanted and nothing arrived or was delivered ends the wait.
 
 ### Listener
 

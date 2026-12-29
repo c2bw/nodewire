@@ -98,11 +98,14 @@ JSON messages also have [nesting and collection limits](protocols.md#choosing-a-
 
 On TLS, everything on a connection is sent in order, so a large message holds up the
 heartbeats behind it. On a slow link this can close a working connection and lose
-the message, even after `send` returned `:ok`.
+the message, even after `send` returned `:ok`. `send_timeout_ms` also limits each whole
+message there, so it must be longer than your largest message takes.
 
 **Splitting data into smaller messages is the best fix.** [QUIC](transports.md) also
 avoids the problem: heartbeats don't wait for messages, and neither do messages with
-another [order](ordering.md). Otherwise, estimate how long your largest message takes on
+another [order](ordering.md), though very slow links have
+[limits of their own](transports.md#slow-links-on-quic). To send large messages over TLS
+anyway, estimate how long your largest message takes on
 your slowest link and raise two timeouts:
 
 | Setting | Where | Set it above |
