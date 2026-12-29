@@ -28,6 +28,8 @@ defmodule NodeWire.Session do
       lanes_allowed: false,
       # Unfinished sends by ref. `from` and `token` are nil for a handler's own sends.
       pending: %{},
+      # Transport events not handled yet. Empty between messages.
+      events: [],
       # Callers whose sends closed the connection, with their errors.
       failed: []
     }
@@ -43,6 +45,9 @@ defmodule NodeWire.Session do
     end)
   end
 
+  # Follows every callback whose actions may have held back frames.
+  def handle_continue(:events, s), do: events(s)
+
   def handle_continue(:connect, s) do
     guarded(s, fn ->
       case s.c.transport_module.connect(s.c) do
@@ -52,7 +57,7 @@ defmodule NodeWire.Session do
           s = %{s | link: link}
 
           case client_handshake(s) do
-            {:ok, s} -> {:noreply, s}
+            {:ok, s} -> {:noreply, s, {:continue, :events}}
             {:error, r, s} -> stop(r, s)
           end
 
@@ -70,7 +75,7 @@ defmodule NodeWire.Session do
     guarded(s, fn ->
       case server_handshake(s) do
         {:ok, s} ->
-          {:reply, :ok, s}
+          {:reply, :ok, s, {:continue, :events}}
 
         {:error, r, s} ->
           {:stop, :normal, {:error, r}, cleanup(r, rejection(s, r))}
@@ -135,42 +140,77 @@ defmodule NodeWire.Session do
 
   def handle_info(message, s) do
     case s.link && s.c.transport_module.handle_message(message, s.link) do
-      {events, link} -> events(%{s | link: link}, events)
+      {events, link} -> events(%{s | link: link, events: events})
       # Reserved messages here are left over from an old connection or timer.
       _ -> if reserved_message?(message, s), do: {:noreply, s}, else: app_info(message, s)
     end
   end
 
-  defp events(s, []), do: {:noreply, s}
-  defp events(s, [{:closed, reason} | rest]), do: stop(reason, fail(s, rest))
-  defp events(s, [{:sent, ref} | rest]), do: settled(settle(s, ref, :sent), rest)
-  defp events(s, [{:send_failed, ref} | rest]), do: settled(settle(s, ref, :failed), rest)
+  defp events(%{events: []} = s), do: {:noreply, s}
 
-  defp events(s, [{:frame, frame} | rest]) do
+  defp events(%{events: [{:frame, frame} | rest]} = s) do
+    s = %{s | events: rest}
+
     guarded(s, fn ->
       case incoming(s, frame) do
         {:ok, s} ->
-          events(next(s), rest)
+          events(next(s))
 
         {:error, r, s} ->
           NodeWire.Events.emit(:frame_rejected, s.conn, NodeWire.Events.reason(r))
-          stop(r, fail(s, rest))
+          stop(r, s)
       end
     end)
   end
 
-  defp settled({:ok, s}, rest), do: events(s, rest)
-  defp settled({:fatal, r, s}, rest), do: stop(send_failure(r, s), fail(s, rest))
+  defp events(%{events: [event | rest]} = s) do
+    case notice(%{s | events: rest}, event) do
+      {:ok, s} -> events(s)
+      {:error, r, s} -> stop(r, s)
+    end
+  end
+
+  # Every event but a frame can be handled while a callback's actions wait.
+  defp notice(s, {:closed, reason}), do: {:error, reason, s}
+  defp notice(s, {:sent, ref}), do: noticed(settle(s, ref, :sent))
+  defp notice(s, {:send_failed, ref}), do: noticed(settle(s, ref, :failed))
+
+  defp noticed({:ok, s}), do: {:ok, s}
+  defp noticed({:fatal, r, s}), do: {:error, send_failure(r, s), s}
 
   # The connection is closing, but these callers' writes are known to have failed.
-  defp fail(s, events) do
-    for {:send_failed, ref} <- events, reduce: s do
+  defp fail(s) do
+    for {:send_failed, ref} <- s.events, reduce: %{s | events: []} do
       s ->
         case settle(s, ref, :failed) do
           {:ok, s} -> s
           {:fatal, _, s} -> s
         end
     end
+  end
+
+  # Blocks while a lane holds more of the handler's own sends than its limit, because
+  # they don't pass through admission. Frames wait for the callback to finish.
+  defp drain(s, lane) do
+    if overfull?(s, lane) do
+      case Enum.split_while(s.events, &match?({:frame, _}, &1)) do
+        {_, []} ->
+          {events, link} = s.c.transport_module.await(s.link)
+          drain(%{s | link: link, events: s.events ++ events}, lane)
+
+        {frames, [event | rest]} ->
+          with {:ok, s} <- notice(%{s | events: frames ++ rest}, event), do: drain(s, lane)
+      end
+    else
+      {:ok, s}
+    end
+  end
+
+  defp overfull?(s, lane) do
+    sizes = for {_, %{from: nil, lane: ^lane, bytes: bytes}} <- s.pending, do: bytes
+
+    length(sizes) > s.c.limits[:max_lane_pending_messages] or
+      Enum.sum(sizes) > s.c.limits[:max_lane_pending_bytes]
   end
 
   defp reserved_message?(message, _)
@@ -183,7 +223,7 @@ defmodule NodeWire.Session do
   defp app_info(message, s) do
     guarded(s, fn ->
       case callback(s, :handle_info, [message, s.conn, s.app]) do
-        {:ok, s} -> {:noreply, s}
+        {:ok, s} -> {:noreply, s, {:continue, :events}}
         {:error, r, s} -> stop(r, s)
       end
     end)
@@ -491,7 +531,8 @@ defmodule NodeWire.Session do
     {:error, error, s}
   end
 
-  # {:ok, s} when written, {:pending, s} when settle/3 will run later.
+  # {:ok, s} when written, {:pending, s} when settle/3 will run later. Without a caller,
+  # also waits for a lane that is over its limit.
   defp outgoing(s, message, opts, caller \\ {nil, nil})
 
   defp outgoing(s, {name, payload}, opts, {from, token}) do
@@ -539,6 +580,7 @@ defmodule NodeWire.Session do
 
           case result do
             :ok -> settle(s, ref, :sent)
+            :pending when from == nil -> drain(s, lane)
             :pending -> {:pending, s}
             :error -> settle(s, ref, :failed)
           end
@@ -766,7 +808,7 @@ defmodule NodeWire.Session do
       end
 
     case result do
-      {result, s} when result in [:ok, :pending] -> actions(s, rest)
+      {:ok, s} -> actions(s, rest)
       {:error, r} -> {:error, send_failure(r, s), s}
       {:fatal, r, s} -> {:error, send_failure(r, s), s}
       other -> other
@@ -878,6 +920,8 @@ defmodule NodeWire.Session do
   end
 
   defp cleanup(r, s) do
+    s = fail(s)
+
     if not s.negotiated,
       do: NodeWire.Events.emit(:handshake_rejected, s.conn, NodeWire.Events.reason(r))
 

@@ -80,6 +80,8 @@ defmodule NodeWire.TestTransport do
   def resume(owner, lane), do: control(owner, {:resume, lane})
   # Fails the lane's oldest write, reporting `before` ahead of it in the same event list.
   def fail(owner, lane, before \\ []), do: control(owner, {:fail, lane, before})
+  # Reports the given events, as if the network had caused them.
+  def report(owner, events), do: control(owner, {:report, events})
   def queued(owner, lane), do: control(owner, {:queued, lane})
   def calls(owner), do: control(owner, :calls)
 
@@ -236,13 +238,16 @@ defmodule NodeWire.TestTransport do
     {:ok, before ++ [{:send_failed, ref}], conn}
   end
 
+  defp handle_control({:report, events}, conn), do: {:ok, events, conn}
+
   defp handle_control({:queued, lane}, conn),
     do: {length(Map.get(conn.queues, lane, [])), [], conn}
 
   defp handle_control(:calls, conn), do: {Enum.reverse(conn.calls), [], conn}
 
   @impl true
-  def own_message?(message), do: is_tuple(message) and elem(message, 0) == __MODULE__
+  def own_message?(message) when elem(message, 0) == __MODULE__, do: true
+  def own_message?(_), do: false
 
   @impl true
   def await(conn) do
@@ -256,6 +261,7 @@ defmodule NodeWire.TestTransport do
     end
   end
 
+  # Only recorded, so tests here prove nothing about ordering across phases.
   @impl true
   def ordering_point(conn, point), do: record(conn, {:ordering_point, point})
 
