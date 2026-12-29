@@ -18,7 +18,8 @@ side, and a lost packet only delays the ones it belongs to. For this to help, yo
 [say which messages needn't wait](ordering.md). Heartbeats never do.
 
 One server can [accept both](#using-both), and a client can [fall back](#falling-back) to
-the other if the server can't be reached.
+the other if the server can't be reached. For tests, there is also
+[`:local`](testing.md), which needs no network.
 
 ## Configuration
 
@@ -51,7 +52,7 @@ QUIC has TLS 1.3 built in, so it uses the same certificates and is as secure.
 1. Add `quicx` beside NodeWire, on the server and on every agent:
 
    ```elixir
-   {:node_wire, "~> 0.2.0"},
+   {:node_wire, "~> 0.3.0"},
    {:quicx, "~> 0.1.3"}
    ```
 

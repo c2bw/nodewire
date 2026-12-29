@@ -7,8 +7,11 @@ defmodule NodeWire.Conn do
     * `:protocol`, `:protocol_version`, `:capabilities` — what both sides agreed on.
     * `:phase` — the current phase.
     * `:peer` — the remote IP address and port, when known.
+    * `:metadata` — a map of your own, empty at first. Handlers add to it with the
+      `:put_metadata` action, and `authenticate/3` can set it. It stays on this side.
+      Don't put secrets in it.
     * `:role` — `:server` or `:client`.
-    * `:transport` — the transport it runs on, `:tls` or `:quic`.
+    * `:transport` — the transport it runs on: `:tls`, `:quic` or `:local`.
     * `:endpoint` — the endpoint's atom name, `nil` if it has none, or `:unnamed` for
       other kinds of name.
     * `:owner`, `:admission` — internal; do not use them.
@@ -24,13 +27,14 @@ defmodule NodeWire.Conn do
           admission: pid() | nil,
           endpoint: atom() | nil,
           role: :client | :server | nil,
-          transport: :tls | :quic | module() | nil,
+          transport: :tls | :quic | :local | module() | nil,
           identity: String.t() | nil,
           protocol: module() | nil,
           protocol_version: pos_integer() | nil,
           phase: NodeWire.phase() | nil,
           peer: %{address: :inet.ip_address(), port: :inet.port_number()} | nil,
-          capabilities: [String.t()]
+          capabilities: [String.t()],
+          metadata: map()
         }
   defstruct [
     :id,
@@ -44,6 +48,7 @@ defmodule NodeWire.Conn do
     :protocol_version,
     :phase,
     :peer,
-    capabilities: []
+    capabilities: [],
+    metadata: %{}
   ]
 end

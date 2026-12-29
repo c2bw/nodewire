@@ -14,7 +14,7 @@ defmodule NodeWire.Transport do
   @callback validate!(opts :: keyword(), NodeWire.Config.t()) :: term()
 
   @callback listen(NodeWire.Config.t()) :: {:ok, listener :: term()} | {:error, atom()}
-  @callback port(listener :: term()) :: :inet.port_number()
+  @callback port(listener :: term()) :: :inet.port_number() | nil
   @callback close_listener(listener :: term()) :: :ok
   # Reads the certificate and key files again, for new connections.
   @callback reload_certs(listener :: term(), NodeWire.Config.t()) :: :ok | {:error, term()}
@@ -59,6 +59,7 @@ defmodule NodeWire.Transport do
 
   @spec resolve!(term()) :: {module(), keyword()}
   def resolve!({:tls, opts}), do: {NodeWire.Transport.TLS, opts}
+  def resolve!({:local, opts}), do: {NodeWire.Transport.Local, opts}
 
   # The adapter is only compiled when quicx is available.
   def resolve!({:quic, opts}) do
@@ -83,5 +84,6 @@ defmodule NodeWire.Transport do
   @spec name(module()) :: atom()
   def name(NodeWire.Transport.TLS), do: :tls
   def name(NodeWire.Transport.QUIC), do: :quic
+  def name(NodeWire.Transport.Local), do: :local
   def name(module), do: module
 end

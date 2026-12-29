@@ -4,11 +4,15 @@ A handler holds your application logic for one connection. Each connection has i
 own process and state, and a reconnecting client starts with fresh state.
 
 Servers must implement `init/1`, `authenticate/3` and `handle_message/3`. Clients
-need `init/1`, `handshake_data/2` and `handle_message/3`. Both should override
-`validate_message/4`, which rejects everything by default. `NodeWire.Handler`
-documents every callback and its return values.
+need `init/1`, `handshake_data/2` and `handle_message/3`. Add `handle_call/4` to
+[answer calls](sending-messages.md#asking-for-a-reply). Messages without a
+[`validate:` function](protocols.md#validating-messages) also need `validate_message/4`, which
+rejects them by default. `NodeWire.Handler` documents every callback and its return values.
 
 ## Phases
+
+Most applications don't need these. If every message in the protocol says which side it is
+`from:`, leave out the `phases` option, and each message is allowed at any time.
 
 Phases control which messages are allowed at each point. Use them when a
 connection needs setup before it can do real work. Here the server sends
@@ -53,8 +57,6 @@ end
 - The connection closes if it isn't ready within `readiness_timeout_ms` (35
   seconds by default). Heartbeats don't extend this.
 
-If no setup is needed, use one phase as both `initial` and `ready`.
-
 ## Actions
 
 Callbacks can return a list of actions, which run in order:
@@ -64,6 +66,7 @@ Callbacks can return a list of actions, which run in order:
 | `{:send, {name, payload}}` | Sends a message |
 | `{:send, {name, payload}, tag: tag}` | Sends, then calls `handle_sent/3` with the tag |
 | `{:send, {name, payload}, key: key}` | Sends in order with [the same key](ordering.md#keys); combines with `tag` |
+| `{:put_metadata, map}` | Adds to [`conn.metadata`](connection-lifecycle.md#your-own-data) |
 | `{:phase, phase}` | Moves to a phase listed in `next` |
 | `{:close, reason}` | Closes the connection; must be last |
 
@@ -100,5 +103,8 @@ def handle_info({:finished, result}, _conn, state),
 returns `{:error, :stale_connection}`, so old results can't leak into a new
 connection.
 
-Never call `send` or `notify` for your own connection from inside a callback: the
-process would wait for itself. Return a `:send` action instead.
+The same goes for calls: return `{:noreply, state}` and let the other process
+[answer](sending-messages.md#asking-for-a-reply).
+
+Never use `send`, `call`, `reply` or `notify` for your own connection from inside a callback: the
+process would wait for itself. Return a `:send` action or a `:reply` instead.

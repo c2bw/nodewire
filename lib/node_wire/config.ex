@@ -53,7 +53,8 @@ defmodule NodeWire.Config do
     :max_lane_pending_messages,
     :max_lane_pending_bytes,
     :max_lanes,
-    :max_receive_bytes
+    :max_receive_bytes,
+    :max_calls
   ]
 
   # One for each transport, because some defaults depend on it.
@@ -93,7 +94,7 @@ defmodule NodeWire.Config do
     unless Enum.all?(callbacks, fn {f, a} -> function_exported?(handler, f, a) end),
       do: raise(ArgumentError, "missing handler callbacks")
 
-    phases = Keyword.fetch!(opts, :phases)
+    phases = Keyword.get_lazy(opts, :phases, fn -> default_phases!(protocols, role) end)
     states = Keyword.fetch!(phases, :states)
     initial = Keyword.fetch!(phases, :initial)
     ready = Keyword.fetch!(phases, :ready)
@@ -114,17 +115,23 @@ defmodule NodeWire.Config do
         unless Enum.all?(list, fn n ->
                  if key == :next,
                    do: Map.has_key?(states, n),
-                   else: Enum.all?(protocols, &Map.has_key?(&1.message_types(), n))
+                   else: known_message?(protocols, n, Keyword.has_key?(opts, :phases))
                end),
                do: raise(ArgumentError, "unknown phase or message")
       end)
+
+      check_directions!(protocols, role, policy)
     end)
 
     unless reachable?(states, [initial], ready, []),
       do: raise(ArgumentError, "ready phase unreachable")
 
     {transport_module, transport} = NodeWire.Transport.resolve!(Keyword.fetch!(opts, :transport))
-    check_keys!(transport, [:host, :port, :options], "transport options")
+
+    known =
+      if transport_module == NodeWire.Transport.Local, do: [:name], else: [:host, :port, :options]
+
+    check_keys!(transport, known, "transport options")
 
     limits = limits!(Keyword.get(opts, :limits, []), transport_module.multi_lane?())
 
@@ -210,6 +217,48 @@ defmodule NodeWire.Config do
     %{config | transport_opts: transport_module.validate!(transport, config)}
   end
 
+  # With :from, one phase can be worked out.
+  defp default_phases!(protocols, role) do
+    names = for p <- protocols, {name, _} <- p.message_types(), uniq: true, do: name
+    missing = for p <- protocols, {n, _} <- p.message_types(), !p.__nodewire__(:from)[n], do: n
+
+    if missing != [] do
+      raise ArgumentError,
+            "without :phases, every message needs a :from in its protocol; " <>
+              "missing for: #{inspect(Enum.uniq(missing))}"
+    end
+
+    sent_by = fn side ->
+      for name <- names,
+          Enum.any?(protocols, &(&1.__nodewire__(:from)[name] in [side, :both])),
+          do: name
+    end
+
+    policy = %{outgoing: sent_by.(role), incoming: sent_by.(other(role)), next: []}
+    [initial: :ready, ready: :ready, states: %{ready: policy}]
+  end
+
+  # Without :phases, a message may be missing from some versions. It then can't be sent on them.
+  defp known_message?(protocols, name, true),
+    do: Enum.all?(protocols, &Map.has_key?(&1.message_types(), name))
+
+  defp known_message?(_, _, false), do: true
+
+  # Also catches a message whose :from differs between versions.
+  defp check_directions!(protocols, role, policy) do
+    for {names, side} <- [{policy.outgoing, role}, {policy.incoming, other(role)}],
+        name <- names,
+        protocol <- protocols,
+        protocol.__nodewire__(:from)[name] == other(side) do
+      raise ArgumentError,
+            "#{inspect(name)} can't be sent by the #{side}: " <>
+              "#{inspect(protocol)} has from: #{inspect(other(side))}"
+    end
+  end
+
+  defp other(:server), do: :client
+  defp other(:client), do: :server
+
   defp limits!(overrides, multi_lane?) do
     check_keys!(overrides, @limits, "limits")
 
@@ -248,7 +297,8 @@ defmodule NodeWire.Config do
       max_lane_pending_messages: lane_messages,
       max_lane_pending_bytes: lane_bytes,
       max_lanes: 16,
-      max_receive_bytes: 4 * queue_bytes
+      max_receive_bytes: 4 * queue_bytes,
+      max_calls: 1024
     ]
 
     limits = Keyword.merge(defaults, overrides)

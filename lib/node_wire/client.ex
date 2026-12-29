@@ -48,6 +48,24 @@ defmodule NodeWire.Client do
     :exit, _ -> {:error, :not_connected}
   end
 
+  @doc """
+  Asks the server something and waits for the answer, as `NodeWire.Server.call/4` does.
+
+  Returns `{:error, :not_connected}` if there is no connection.
+  """
+  @spec call(GenServer.server(), NodeWire.message(), NodeWire.request_options()) ::
+          NodeWire.call_result()
+  def call(client, message, opts \\ []) do
+    owner =
+      try do
+        GenServer.call(client, :owner)
+      catch
+        :exit, _ -> nil
+      end
+
+    if owner, do: NodeWire.Connection.call(owner, message, opts), else: {:error, :not_connected}
+  end
+
   @typedoc "Latest asynchronous connection state, snapshot and failure reason."
   @type status :: %{
           state: :negotiated | :disconnected,

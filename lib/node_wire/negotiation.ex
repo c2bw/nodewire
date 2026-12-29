@@ -1,5 +1,19 @@
 defmodule NodeWire.Negotiation do
   @moduledoc false
+
+  # Offered beside the protocol's own capabilities if it has replies. Versions of NodeWire
+  # before 0.3 ignore it, so it is only agreed on if both sides know calls.
+  @calls "nodewire.calls.v1"
+
+  defp capabilities(m) do
+    if m.__nodewire__(:replies) == %{},
+      do: m.capabilities(),
+      else: Enum.sort(Enum.uniq([@calls | m.capabilities()]))
+  end
+
+  # Whether calls were agreed on, and the application's own capabilities
+  def split_calls(capabilities), do: {@calls in capabilities, capabilities -- [@calls]}
+
   def validate!(modules) do
     unless is_list(modules) and modules != [] and Enum.all?(modules, &Code.ensure_loaded?/1),
       do: raise(ArgumentError, "protocols must be compiled modules")
@@ -25,7 +39,7 @@ defmodule NodeWire.Negotiation do
   end
 
   def offer(m),
-    do: %{"version" => m.version(), "codec" => m.codec_name(), "capabilities" => m.capabilities()}
+    do: %{"version" => m.version(), "codec" => m.codec_name(), "capabilities" => capabilities(m)}
 
   def select(modules, hello, required) do
     matches =
@@ -34,7 +48,7 @@ defmodule NodeWire.Negotiation do
           o <- hello["offers"],
           o["version"] == m.version(),
           o["codec"] == m.codec_name(),
-          do: {m, Enum.sort(Enum.filter(m.capabilities(), &(&1 in o["capabilities"])))}
+          do: {m, Enum.sort(Enum.filter(capabilities(m), &(&1 in o["capabilities"])))}
 
     candidates =
       Enum.filter(matches, fn {_, c} ->
@@ -54,7 +68,7 @@ defmodule NodeWire.Negotiation do
              &(&1.protocol_id() == map["protocol"] and &1.version() == map["version"] and
                  &1.codec_name() == map["codec"])
            ),
-         true <- Enum.all?(map["capabilities"], &(&1 in m.capabilities())),
+         true <- Enum.all?(map["capabilities"], &(&1 in capabilities(m))),
          true <- Enum.all?(required, &(&1 in map["capabilities"])) do
       {:ok, {m, Enum.sort(map["capabilities"])}}
     else

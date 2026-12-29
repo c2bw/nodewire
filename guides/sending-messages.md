@@ -12,8 +12,7 @@ Inside a handler, return a [`:send` action](handlers-and-phases.md#actions).
 ## What the result means
 
 `:ok` means the message was handed to the local connection. It does **not** mean the
-peer received or processed it. If you need to know, have the peer reply with a message
-of its own.
+peer received or processed it. If you need to know, [ask for a reply](#asking-for-a-reply).
 
 Messages sent just before a connection ends get about a second to arrive. An error, a
 crash or a killed process can still lose them.
@@ -44,6 +43,77 @@ like, a `key`:
 ```elixir
 NodeWire.Client.send(MyApp.AgentClient, {:chunk, chunk}, key: "file-7")
 ```
+
+## Asking for a reply
+
+To ask the other side something and wait for the answer, declare which message answers it:
+
+```elixir
+message(:job, id: 1, from: :server, reply: :result, validate: &MyApp.Jobs.validate/1)
+message(:result, id: 2, from: :client, validate: &MyApp.Jobs.validate_result/1)
+```
+
+```elixir
+{:ok, result} =
+  NodeWire.Server.call(MyApp.AgentServer, "agent-01", {:job, job}, timeout_ms: 30_000)
+```
+
+The agent's handler answers in `handle_call/4`:
+
+```elixir
+def handle_call({:job, job}, _from, _conn, state),
+  do: {:reply, MyApp.run(job), state}
+```
+
+`NodeWire.Client.call/3` does the same in the other direction. Many calls can be open at once,
+and answers can come in any order.
+
+If the work takes a while, let another process do it. The connection is then free for other
+messages and heartbeats:
+
+```elixir
+def handle_call({:job, job}, from, _conn, state) do
+  Task.Supervisor.start_child(MyApp.Tasks, fn ->
+    NodeWire.Connection.reply(from, MyApp.run(job))
+  end)
+
+  {:noreply, state}
+end
+```
+
+`timeout_ms` (5 seconds by default) covers the whole exchange. The errors are those above,
+and:
+
+- `{:outcome_unknown, reason}` means no answer came: `:timeout`, or `:connection_lost`. The
+  other side may still have done the work, and nothing tells it that you stopped waiting.
+- `:not_supported` means the other side can't answer. Its handler has no `handle_call/4`, its
+  protocol has no `reply:` for this message, or it runs NodeWire before 0.3. For those, keep
+  using `send`.
+- `:busy` also means that 1,024 calls are already waiting on this connection. Change this
+  with `limits: [max_calls: ...]`.
+
+A failure in the work itself is an answer like any other, so put it in the payload.
+
+A handler must not call the other side of its own connection. Send a message instead, or let
+another process call.
+
+## Sending to many agents
+
+```elixir
+NodeWire.Server.broadcast(MyApp.AgentServer, {:reload, %{}})
+# => %{"agent-01" => :ok, "agent-02" => {:error, :busy}}
+```
+
+This sends to all connected agents at the same time, so a slow one doesn't hold up the others,
+and returns when all have a result. Choose some of them with a list or a function:
+
+```elixir
+NodeWire.Server.broadcast(MyApp.AgentServer, message, to: ["agent-01", "agent-02"])
+NodeWire.Server.broadcast(MyApp.AgentServer, message, to: &(&1.metadata[:region] == :eu))
+```
+
+The function gets each `NodeWire.Conn`, which can hold
+[your own data](connection-lifecycle.md#your-own-data).
 
 ## Queue limits
 

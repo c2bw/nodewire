@@ -15,7 +15,9 @@ defmodule NodeWire do
       in one family. The highest compatible version and codec are negotiated.
     * `:handler` — a compiled handler module. Servers require `authenticate/3`;
       clients require `handshake_data/2` in addition to the shared callbacks.
-    * `:phases` — `initial: atom, ready: atom, states: map`. Each state maps to
+    * `:phases` — optional if every message has a [`:from`](protocols.html). Then all are
+      allowed at any time, in one phase named `:ready`. Otherwise
+      `initial: atom, ready: atom, states: map`. Each state maps to
       `%{incoming: [message_name], outgoing: [message_name], next: [phase]}`.
       Names must exist in every configured protocol; ready must be reachable.
     * `:transport` — `{:tls, options}` or `{:quic, options}`, with `:port`, client
@@ -26,7 +28,8 @@ defmodule NodeWire do
       authentication. QUIC needs the optional `quicx` dependency, and raises without
       it. With a list, `[quic: options, tls: options]`, a server uses both, and
       a client [falls back](transports.html#falling-back) to the next if it can't reach the
-      server. See [Choosing a transport](transports.html).
+      server. See [Choosing a transport](transports.html). `{:local, name: atom}` connects
+      endpoints in the same node, see [Testing](testing.html).
 
   Optional settings:
 
@@ -61,7 +64,7 @@ defmodule NodeWire do
       [Connection lifecycle](connection-lifecycle.html#reconnecting).
     * `:lifecycle_observer` — server PID or registered name receiving
       `{:nodewire, :connected | :ready | :disconnected, conn, reason}`. Delivery
-      is best effort; reconcile with `NodeWire.Server.connections/1`.
+      is best effort. `NodeWire.Server.subscribe/1` does more.
 
   On TLS, framing, active mode, packet limits and send timeouts are managed by
   NodeWire. Supplied `:active`, `:packet`, `:mode`, `:packet_size`, `:send_timeout`
@@ -85,6 +88,7 @@ defmodule NodeWire do
   | `:max_lane_pending_messages` (per lane) | 256 |
   | `:max_lane_pending_bytes` (per lane) | 16,777,216, or `:max_packet_bytes` if larger |
   | `:max_lanes` (QUIC, per connection) | 16 |
+  | `:max_calls` (per connection, waiting for a reply) | 1,024 |
   | `:max_receive_bytes` (QUIC, per connection) | 67,108,864, or four times `:max_packet_bytes` if larger |
 
   A lane holds the messages that are [ordered](ordering.html) with each other: those of
@@ -131,6 +135,7 @@ defmodule NodeWire do
                | {:port, :inet.port_number()}
                | {:options, keyword()}
              ]}
+          | {:local, [{:name, atom()}]}
   @typedoc "Positive integer overrides for packet, concurrency and admission limits."
   @type limits :: [
           {:max_packet_bytes
@@ -143,7 +148,8 @@ defmodule NodeWire do
            | :max_lane_pending_messages
            | :max_lane_pending_bytes
            | :max_lanes
-           | :max_receive_bytes, pos_integer()}
+           | :max_receive_bytes
+           | :max_calls, pos_integer()}
         ]
   @typedoc "Shared endpoint configuration; role-specific requirements are described above."
   @type options :: [
@@ -172,6 +178,12 @@ defmodule NodeWire do
   optional ordering key for a message with a named `:order` group.
   """
   @type send_options :: [{:timeout_ms, timeout()} | {:on_sent, term()} | {:key, term()}]
+  @typedoc "How long to wait, and an optional ordering key."
+  @type request_options :: [{:timeout_ms, timeout()} | {:key, term()}]
+  @typedoc "Identifies a call to answer. Its contents are internal."
+  @type from :: {NodeWire.Conn.t(), pos_integer(), atom()}
+  @typedoc "The reply's payload, or why there is none."
+  @type call_result :: {:ok, term()} | {:error, send_error() | :not_supported}
   @typedoc "Pre-write rejection or an explicitly unknown delivery outcome."
   @type send_error ::
           :not_connected

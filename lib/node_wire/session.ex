@@ -68,6 +68,13 @@ defmodule NodeWire.Session do
       silence_checks: 0,
       negotiated: false,
       lanes_allowed: false,
+      # Whether the peer knows calls
+      calls?: false,
+      # Calls waiting for a reply, by number: the caller and the reply's name.
+      calls: %{},
+      # Their numbers, by the callers' monitors
+      callers: %{},
+      last_call: 0,
       # Unfinished sends by ref. `from` and `token` are nil for a handler's own sends.
       pending: %{},
       # {messages, bytes} of a handler's own unfinished sends, by lane and as :total.
@@ -163,6 +170,14 @@ defmodule NodeWire.Session do
   # The client was killed or crashed. A supervisor may already be starting the next one.
   def handle_info({:DOWN, _, :process, manager, _}, %{manager: manager} = s),
     do: stop(:transport_closed, s)
+
+  # A caller that has gone or given up. A reply that still comes is ignored.
+  def handle_info({:DOWN, monitor, :process, _, _}, %{callers: callers} = s)
+      when is_map_key(callers, monitor),
+      do: {:noreply, s |> end_call(callers[monitor], :caller_gone) |> elem(1)}
+
+  def handle_info({:nw_call_timeout, number}, s),
+    do: {:noreply, s |> end_call(number, :timeout) |> elem(1)}
 
   def handle_info({:nw_timer, kind, token}, s) do
     if s.timers[kind] && elem(s.timers[kind], 0) == token do
@@ -310,7 +325,7 @@ defmodule NodeWire.Session do
 
   defp reserved_message?(message, _)
        when is_tuple(message) and tuple_size(message) > 0 and
-              elem(message, 0) in [:nodewire_app, :nw_timer, :nw_finish],
+              elem(message, 0) in [:nodewire_app, :nw_timer, :nw_finish, :nw_call_timeout],
        do: true
 
   defp reserved_message?(message, s), do: s.c.transport_module.own_message?(message)
@@ -356,19 +371,52 @@ defmodule NodeWire.Session do
         _, _ -> callback_failed(s, from)
       end
 
-    case result do
-      {:error, r} ->
-        NodeWire.Admission.release(s.conn.admission, token)
-        {:reply, {:error, r}, s}
+    sent(result, token, s)
+  end
 
-      {:fatal, r, s} ->
-        stop(send_failure(r, s), s)
+  defp admitted({:reply, number, message, opts}, token, queued_at, from, %{negotiated: true} = s) do
+    queue_wait(s, queued_at)
+    key = for {:key, key} <- opts, do: {:key, key}
+    s |> outgoing(message, [number: {:reply, number}] ++ key, {from, token}) |> sent(token, s)
+  end
 
-      # settle/3 replies.
-      {_, s} ->
-        {:noreply, s}
+  defp admitted(
+         {:call, {name, _} = message, opts},
+         token,
+         queued_at,
+         from,
+         %{negotiated: true} = s
+       ) do
+    queue_wait(s, queued_at)
+    replies = s.conn.protocol.__nodewire__(:replies)
+
+    cond do
+      not is_map_key(replies, name) ->
+        sent({:error, {:invalid_outbound, :no_reply_declared}}, token, s)
+
+      not s.calls? ->
+        sent({:error, :not_supported}, token, s)
+
+      map_size(s.calls) >= s.c.limits[:max_calls] ->
+        sent({:error, :busy}, token, s)
+
+      true ->
+        {number, calling} = start_call(s, name, replies[name], from, opts[:timeout_ms])
+        key = for {:key, key} <- opts, do: {:key, key}
+
+        case outgoing(calling, message, [number: {:call, number}] ++ key, {from, token}) do
+          {:error, _} = error ->
+            {_, s} = forget_call(calling, number)
+            sent(error, token, s)
+
+          result ->
+            sent(result, token, calling)
+        end
     end
   end
+
+  defp admitted({:call, _, _}, token, _, _, %{negotiated: true} = s),
+    do: sent({:error, {:invalid_outbound, :invalid_message}}, token, s)
 
   defp admitted(request, token, queued_at, from, s) do
     queue_wait(s, queued_at)
@@ -378,6 +426,61 @@ defmodule NodeWire.Session do
     after
       NodeWire.Admission.release(s.conn.admission, token)
     end
+  end
+
+  defp sent({:error, r}, token, s) do
+    NodeWire.Admission.release(s.conn.admission, token)
+    {:reply, {:error, r}, s}
+  end
+
+  defp sent({:fatal, r, s}, _, _), do: stop(send_failure(r, s), s)
+  # settle/3 replies, or the reply to a call does.
+  defp sent({_, s}, _, _), do: {:noreply, s}
+
+  defp start_call(s, name, reply, {caller, _} = from, timeout) do
+    number = s.last_call + 1
+    monitor = Process.monitor(caller)
+
+    # The caller has stopped waiting by then.
+    timer =
+      if is_integer(timeout), do: Process.send_after(self(), {:nw_call_timeout, number}, timeout)
+
+    call = %{
+      from: from,
+      type: name,
+      reply: reply,
+      monitor: monitor,
+      timer: timer,
+      started: System.monotonic_time()
+    }
+
+    calls = Map.put(s.calls, number, call)
+    {number, %{s | calls: calls, callers: Map.put(s.callers, monitor, number), last_call: number}}
+  end
+
+  defp forget_call(s, number) do
+    case Map.pop(s.calls, number) do
+      {nil, _} ->
+        {nil, s}
+
+      {call, calls} ->
+        Process.demonitor(call.monitor, [:flush])
+        if call.timer, do: Process.cancel_timer(call.timer)
+        {call, %{s | calls: calls, callers: Map.delete(s.callers, call.monitor)}}
+    end
+  end
+
+  # The reason is nil if a reply came.
+  defp end_call(s, number, reason) do
+    {call, s} = forget_call(s, number)
+
+    if call do
+      duration = System.monotonic_time() - call.started
+      metadata = %{message_type: call.type}
+      NodeWire.Events.emit(:call_finished, s.conn, reason, %{duration: duration}, metadata)
+    end
+
+    {call, s}
   end
 
   defp callback_failed(s, from) do
@@ -414,9 +517,12 @@ defmodule NodeWire.Session do
       s = %{s | app: app, conn: peer(s)}
 
       case invoke(s, :authenticate, [hello["credentials"], s.conn, app]) do
-        {:ok, identity, app} ->
-          if Control.identity?(identity) do
+        accepted when elem(accepted, 0) == :ok ->
+          {identity, app, metadata} = authenticated(accepted)
+
+          if Control.identity?(identity) and is_map(metadata) do
             s = selected(%{s | app: app}, m, caps, identity)
+            s = put_in(s.conn.metadata, metadata)
 
             case GenServer.call(s.registry, {:claim, s.conn}) do
               :ok ->
@@ -447,6 +553,13 @@ defmodule NodeWire.Session do
       _ -> {:error, :invalid_handshake, s}
     end
   end
+
+  defp authenticated({:ok, identity, app}), do: {identity, app, %{}}
+
+  defp authenticated({:ok, identity, app, options}) when is_list(options),
+    do: {identity, app, Keyword.get(options, :metadata, %{})}
+
+  defp authenticated(_), do: {nil, nil, nil}
 
   defp client_handshake(s) do
     NodeWire.Events.emit(:handshake_started, s.conn)
@@ -526,18 +639,20 @@ defmodule NodeWire.Session do
     end
   end
 
-  defp selected(s, m, caps, identity),
-    do: %{
-      s
-      | conn: %{
-          s.conn
-          | identity: identity,
-            protocol: m,
-            protocol_version: m.version(),
-            capabilities: caps,
-            phase: s.c.initial
-        }
+  defp selected(s, m, caps, identity) do
+    {calls?, caps} = Negotiation.split_calls(caps)
+
+    conn = %{
+      s.conn
+      | identity: identity,
+        protocol: m,
+        protocol_version: m.version(),
+        capabilities: caps,
+        phase: s.c.initial
     }
+
+    %{s | conn: conn, calls?: calls?}
+  end
 
   defp negotiated(s) do
     NodeWire.Events.emit(:handshake_accepted, s.conn)
@@ -562,7 +677,7 @@ defmodule NodeWire.Session do
   end
 
   defp publish(s, event) do
-    NodeWire.Events.emit(event, s.conn)
+    if event != :updated, do: NodeWire.Events.emit(event, s.conn)
     if event == :ready, do: NodeWire.Events.emit(:application_ready, s.conn)
     if s.registry, do: GenServer.call(s.registry, {:publish, s.conn, event})
     if s.manager, do: send(s.manager, {:session, self(), s.conn})
@@ -585,26 +700,86 @@ defmodule NodeWire.Session do
         end
 
       {:ok, 2, id, data} ->
-        case Enum.find(s.conn.protocol.message_types(), fn {_, code} -> code == id end) do
-          {name, ^id} ->
-            NodeWire.Events.emit(
-              :message_received,
-              s.conn,
-              nil,
-              %{bytes: byte_size(frame)},
-              message_metadata(s, name)
-            )
+        with {:ok, name} <- received(s, id, frame),
+             {:ok, payload} <- decode_message(s, name, data),
+             do: callback(s, :handle_message, [{name, payload}, s.conn, s.app])
 
-            if name in s.c.phases[s.conn.phase].incoming,
-              do: decode_message(s, name, data),
-              else: failure(s, :phase, :message_not_allowed)
+      {:ok, 3, id, {number, data}} when s.calls? ->
+        with {:ok, name} <- received(s, id, frame), do: called(s, name, number, data)
 
-          nil ->
-            failure(s, :phase, :unknown_message)
-        end
+      {:ok, 4, id, {number, data}} when s.calls? ->
+        with {:ok, name} <- received(s, id, frame), do: replied(s, name, number, data)
+
+      {:ok, 5, _, {number, <<>>}} when s.calls? ->
+        {call, s} = end_call(s, number, :not_supported)
+        if call, do: GenServer.reply(call.from, {:error, :not_supported})
+        {:ok, s}
 
       _ ->
         {:error, :invalid_frame, s}
+    end
+  end
+
+  # The name of an incoming message, if it is allowed.
+  defp received(s, id, frame) do
+    case Enum.find(s.conn.protocol.message_types(), fn {_, code} -> code == id end) do
+      {name, ^id} ->
+        NodeWire.Events.emit(
+          :message_received,
+          s.conn,
+          nil,
+          %{bytes: byte_size(frame)},
+          message_metadata(s, name)
+        )
+
+        if name in s.c.phases[s.conn.phase].incoming,
+          do: {:ok, name},
+          else: failure(s, :phase, :message_not_allowed)
+
+      nil ->
+        failure(s, :phase, :unknown_message)
+    end
+  end
+
+  defp called(s, name, number, data) do
+    case s.conn.protocol.__nodewire__(:replies) do
+      %{^name => reply} ->
+        if function_exported?(s.c.handler, :handle_call, 4) do
+          with {:ok, payload} <- decode_message(s, name, data),
+               from = {s.conn, number, reply},
+               do: callback(s, :handle_call, [{name, payload}, from, s.conn, s.app])
+        else
+          refuse(s, name, number)
+        end
+
+      _ ->
+        refuse(s, name, number)
+    end
+  end
+
+  defp refuse(s, name, number) do
+    case transmit(s, Wire.refusal(number), name, :default, [], {nil, nil}) do
+      {:fatal, r, s} -> {:error, send_failure(r, s), s}
+      other -> other
+    end
+  end
+
+  defp replied(s, name, number, data) do
+    case s.calls do
+      %{^number => %{reply: ^name}} ->
+        # Until it is valid, the caller still counts as waiting.
+        with {:ok, payload} <- decode_message(s, name, data) do
+          {call, s} = end_call(s, number, nil)
+          GenServer.reply(call.from, {:ok, payload})
+          {:ok, s}
+        end
+
+      %{^number => _} ->
+        failure(s, :validation, :unexpected_reply)
+
+      # The caller didn't wait for it.
+      _ ->
+        {:ok, s}
     end
   end
 
@@ -613,17 +788,31 @@ defmodule NodeWire.Session do
   defp decode_message(s, name, data) do
     case NodeWire.Codec.decode(s.conn.protocol.codec(), data) do
       {:ok, payload} ->
-        result =
-          invoke(s, :validate_message, [name, payload, s.conn, s.app], %{message_type: name})
-
-        case result do
-          {:ok, validated} -> callback(s, :handle_message, [{name, validated}, s.conn, s.app])
+        case validate(s, name, payload) do
+          {:ok, validated} -> {:ok, validated}
           {:error, reason} -> failure(s, :validation, reason)
           _ -> failure(s, :validation, :invalid_callback_return)
         end
 
       {:error, reason} ->
         failure(s, :decode, reason)
+    end
+  end
+
+  # The protocol's own validation comes first. The handler's default leaves it at that.
+  defp validate(s, name, payload) do
+    handler =
+      &invoke(s, :validate_message, [name, &1, s.conn, s.app], %{message_type: name})
+
+    case NodeWire.Protocol.validate(s.conn.protocol, name, payload) do
+      :none ->
+        handler.(payload)
+
+      {:ok, payload} ->
+        with {:error, :unvalidated_message} <- handler.(payload), do: {:ok, payload}
+
+      error ->
+        error
     end
   end
 
@@ -662,31 +851,10 @@ defmodule NodeWire.Session do
 
         with {:ok, payload} <- validate_outbound(s, name, payload),
              {:ok, frame} <- encode_outbound(s, name, payload),
+             :ok <- check_outbound(s, name, payload, frame),
+             frame = numbered(frame, opts[:number]),
              :ok <- check_frame_size(s, frame) do
-          NodeWire.Events.emit(:send_attempted, s.conn)
-
-          ref = make_ref()
-
-          send = %{
-            from: from,
-            tag: Keyword.fetch(opts, :tag),
-            token: token,
-            lane: lane,
-            bytes: byte_size(frame),
-            started: System.monotonic_time(),
-            type: name
-          }
-
-          {result, link} = s.c.transport_module.send_message(s.link, lane, ref, frame)
-          s = %{s | link: link, pending: Map.put(s.pending, ref, send)}
-          s = count_own(s, send, 1)
-
-          case result do
-            :ok -> settle(s, ref, :sent)
-            :pending when from == nil -> drain(s, lane)
-            :pending -> {:pending, s}
-            :error -> settle(s, ref, :failed)
-          end
+          transmit(s, frame, name, lane, opts, {from, token})
         else
           {:error, reason} ->
             error =
@@ -711,6 +879,60 @@ defmodule NodeWire.Session do
   end
 
   defp outgoing(_, _, _, _), do: {:error, {:invalid_outbound, :invalid_message}}
+
+  defp transmit(s, frame, name, lane, opts, {from, token}) do
+    NodeWire.Events.emit(:send_attempted, s.conn)
+    ref = make_ref()
+
+    send = %{
+      from: from,
+      # The caller then waits for more than the write.
+      call?: match?({:call, _}, opts[:number]),
+      tag: Keyword.fetch(opts, :tag),
+      token: token,
+      lane: lane,
+      bytes: byte_size(frame),
+      started: System.monotonic_time(),
+      type: name
+    }
+
+    {result, link} = s.c.transport_module.send_message(s.link, lane, ref, frame)
+    s = %{s | link: link, pending: Map.put(s.pending, ref, send)}
+    s = count_own(s, send, 1)
+
+    case result do
+      :ok -> settle(s, ref, :sent)
+      :pending when from == nil -> drain(s, lane)
+      :pending -> {:pending, s}
+      :error -> settle(s, ref, :failed)
+    end
+  end
+
+  defp numbered(frame, nil), do: frame
+  defp numbered(frame, {kind, number}), do: Wire.number(frame, kind, number)
+
+  # The protocol's validation, applied to what the receiver will see. Otherwise the receiver
+  # would close the connection.
+  defp check_outbound(s, name, payload, frame) do
+    protocol = s.conn.protocol
+
+    with true <- name in protocol.__nodewire__(:validated),
+         {:ok, payload} <- received_form(protocol, payload, frame),
+         {:ok, _} <- NodeWire.Protocol.validate(protocol, name, payload) do
+      :ok
+    else
+      false -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp received_form(protocol, payload, frame) do
+    if protocol.codec() == :erlang_term do
+      {:ok, payload}
+    else
+      with {:ok, {_, payload}} <- protocol.decode(frame), do: {:ok, payload}
+    end
+  end
 
   # Finishes a send: {:ok, s}, or {:fatal, reason, s} if the connection must close.
   defp settle(s, ref, result) do
@@ -741,6 +963,9 @@ defmodule NodeWire.Session do
 
     case {result, send.from} do
       {_, nil} ->
+        result
+
+      {{:ok, _}, _} when send.call? ->
         result
 
       {{:ok, _}, from} ->
@@ -812,7 +1037,7 @@ defmodule NodeWire.Session do
   defp callback(s, f, args) do
     metadata =
       case args do
-        [{name, _}, _, _] when f == :handle_message -> %{message_type: name}
+        [{name, _} | _] when f in [:handle_message, :handle_call] -> %{message_type: name}
         _ -> %{}
       end
 
@@ -823,6 +1048,14 @@ defmodule NodeWire.Session do
       {:noreply, app, actions} when is_list(actions) ->
         if valid_actions?(actions, s),
           do: actions(%{s | app: app}, actions),
+          else: {:error, :invalid_actions, s}
+
+      {:reply, payload, app} when f == :handle_call ->
+        actions(%{s | app: app}, [reply_action(args, payload)])
+
+      {:reply, payload, app, actions} when f == :handle_call and is_list(actions) ->
+        if valid_actions?(actions, s),
+          do: actions(%{s | app: app}, [reply_action(args, payload) | actions]),
           else: {:error, :invalid_actions, s}
 
       {:stop, reason, app} ->
@@ -839,6 +1072,10 @@ defmodule NodeWire.Session do
         {:error, :invalid_callback, s}
     end
   end
+
+  # Not one of the actions that a handler can return
+  defp reply_action([_, {_, number, reply} | _], payload),
+    do: {:nw_reply, number, {reply, payload}}
 
   defp invoke(s, callback, args, metadata \\ %{}) do
     NodeWire.Events.timed(:callback, s.conn, Map.put(metadata, :callback, callback), fn ->
@@ -864,6 +1101,9 @@ defmodule NodeWire.Session do
 
             {:phase, p} ->
               p in s.c.phases[phase].next
+
+            {:put_metadata, metadata} ->
+              is_map(metadata) and not is_struct(metadata)
 
             {:close, _} ->
               index == length(list) - 1
@@ -908,6 +1148,15 @@ defmodule NodeWire.Session do
   defp action(s, {:send, message}), do: outgoing(s, message, [])
   defp action(s, {:send, message, opts}), do: outgoing(s, message, opts)
   defp action(s, {:phase, next}), do: phase(s, next)
+
+  defp action(s, {:put_metadata, metadata}) do
+    s = update_in(s.conn.metadata, &Map.merge(&1, metadata))
+    publish(s, :updated)
+    {:ok, s}
+  end
+
+  defp action(s, {:nw_reply, number, message}),
+    do: outgoing(s, message, number: {:reply, number})
 
   defp action(s, {:close, reason}) do
     {reason, s} = goodbye(s, reason)
@@ -1071,8 +1320,19 @@ defmodule NodeWire.Session do
   defp answer_callers(s) do
     for {from, r} <- s.failed, do: GenServer.reply(from, {:error, r})
 
-    for {_, %{from: from}} when from != nil <- s.pending,
+    for {_, %{from: from, call?: false}} when from != nil <- s.pending,
         do: GenServer.reply(from, {:error, {:outcome_unknown, :connection_lost}})
+
+    failed = Enum.map(s.failed, &elem(&1, 0))
+
+    s =
+      for {number, %{from: from}} <- s.calls, reduce: s do
+        s ->
+          if from not in failed,
+            do: GenServer.reply(from, {:error, {:outcome_unknown, :connection_lost}})
+
+          s |> end_call(number, :connection_lost) |> elem(1)
+      end
 
     %{s | pending: %{}, failed: []}
   end
