@@ -27,7 +27,7 @@ defmodule NodeWire.Transport do
               {:ok, {:inet.ip_address(), :inet.port_number()}} | {:error, term()}
 
   @callback recv_control(conn(), timeout()) :: {:ok, binary(), conn()} | {:error, atom(), conn()}
-  @callback send_control(conn(), binary()) :: {:ok, conn()} | {:error, conn()}
+  @callback send_control(conn(), binary()) :: {:ok, conn()} | {:error, atom(), conn()}
   # Negotiation succeeded: use the full packet limit.
   @callback activate(conn()) :: conn()
 
@@ -59,4 +59,9 @@ defmodule NodeWire.Transport do
   end
 
   def resolve!(_), do: raise(ArgumentError, "unknown transport")
+
+  # The name used in snapshots and telemetry.
+  @spec name(module()) :: atom()
+  def name(NodeWire.Transport.TLS), do: :tls
+  def name(module), do: module
 end

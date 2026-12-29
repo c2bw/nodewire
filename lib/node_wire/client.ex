@@ -150,7 +150,7 @@ defmodule NodeWire.Client do
 
   def handle_info({:DOWN, _, :process, pid, _}, %{pid: pid} = s) do
     Process.cancel_timer(s.timer)
-    conn = s.conn || %NodeWire.Conn{role: :client, endpoint: NodeWire.Config.endpoint(s.c)}
+    conn = s.conn || NodeWire.Config.conn(s.c)
     s = %{s | pid: nil, conn: nil, reason: s.reason || :transport_closed}
 
     if s.enabled and s.c.reconnect[:enabled] and retry?(s.reason, s.c) do

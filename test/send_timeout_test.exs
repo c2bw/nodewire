@@ -1,6 +1,7 @@
 defmodule NodeWire.SendTimeoutTest do
   use ExUnit.Case
   alias NodeWire.{Client, Config, Server, TestStallingProxy, TestTLS}
+  alias NodeWire.Transport.TLS
 
   # A function, not an attribute: attributes embed a copy at every use.
   @bytes 15_000_000
@@ -58,7 +59,7 @@ defmodule NodeWire.SendTimeoutTest do
           do: TestTLS.client_opts(self(), 1),
           else: TestTLS.server_opts(self())
 
-      sockets = &Config.socket_options(Config.build(&1, role), :handshake)
+      sockets = &TLS.socket_options(Config.build(&1, role), :handshake)
       assert sockets.(base)[:send_timeout] == 5000
       assert sockets.([send_timeout_ms: 30_000] ++ base)[:send_timeout] == 30_000
 

@@ -202,6 +202,29 @@ defmodule NodeWire.ObservabilityTest do
     refute_receive {:phase_changed, :server, _}, 50
   end
 
+  test "telemetry and snapshots name the transport" do
+    test = self()
+    id = {__MODULE__, make_ref()}
+
+    :telemetry.attach_many(
+      id,
+      [[:node_wire, :ready], [:node_wire, :connection_refused]],
+      fn [_, event], _, metadata, _ -> send(test, {event, metadata}) end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(id) end)
+
+    {server, _, _, client_conn} = pair()
+    assert {:ok, %{transport: :tls}} = Server.connection(server, "node-01")
+    assert client_conn.transport == :tls
+    assert_receive {:ready, %{role: :server, transport: :tls}}, 1000
+
+    {:ok, socket} = :gen_tcp.connect(~c"localhost", Server.port(server), [])
+    :gen_tcp.send(socket, "GET / HTTP/1.1\r\n\r\n")
+    assert_receive {:connection_refused, %{transport: :tls}}, 1000
+  end
+
   test "telemetry includes message bytes, callback and write durations without payloads" do
     {server, _, conn, _} = pair()
     assert :ok = Server.send(server, "node-01", {:command, %{"token" => "must-stay-private"}})

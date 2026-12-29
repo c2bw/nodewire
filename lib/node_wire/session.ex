@@ -2,6 +2,9 @@ defmodule NodeWire.Session do
   @moduledoc false
   use GenServer, restart: :temporary
   alias NodeWire.{Control, Negotiation, Wire}
+
+  @close_timeout_ms 1_000
+
   def start_link(arg), do: GenServer.start_link(__MODULE__, arg)
   def start(arg), do: GenServer.start(__MODULE__, arg)
 
@@ -9,23 +12,20 @@ defmodule NodeWire.Session do
     if manager, do: Process.monitor(manager)
     {:ok, admission} = NodeWire.Admission.start_link(self(), c.limits)
 
-    conn = %NodeWire.Conn{
-      id: make_ref(),
-      owner: self(),
-      admission: admission,
-      role: c.role,
-      endpoint: NodeWire.Config.endpoint(c)
-    }
+    conn = %{NodeWire.Config.conn(c) | id: make_ref(), owner: self(), admission: admission}
 
     s = %{
       c: c,
       registry: registry,
       manager: manager,
       conn: conn,
-      socket: nil,
+      link: nil,
+      # The last frame to send when the link closes.
+      goodbye: nil,
       app: nil,
       timers: %{},
-      negotiated: false
+      negotiated: false,
+      lanes_allowed: false
     }
 
     if manager, do: {:ok, s, {:continue, :connect}}, else: {:ok, s}
@@ -35,21 +35,11 @@ defmodule NodeWire.Session do
 
   def handle_continue(:connect, s) do
     guarded(s, fn ->
-      host = Keyword.fetch!(s.c.transport, :host) |> to_charlist()
-
-      options =
-        NodeWire.Config.socket_options(s.c, :handshake)
-        |> Keyword.put(:server_name_indication, host)
-        |> Keyword.put(:customize_hostname_check,
-          match_fun: :public_key.pkix_verify_hostname_match_fun(:https)
-        )
-        |> Kernel.++(NodeWire.Config.extra_socket_options(s.c))
-
-      case :ssl.connect(host, Keyword.fetch!(s.c.transport, :port), options, s.c.tls_timeout) do
-        {:ok, socket} ->
+      case s.c.transport_module.connect(s.c) do
+        {:ok, link} ->
           NodeWire.Events.emit(:tls_connected, s.conn)
           send(s.manager, {:tls_connected, self()})
-          s = %{s | socket: socket}
+          s = %{s | link: link}
 
           case client_handshake(s) do
             {:ok, s} -> {:noreply, s}
@@ -57,31 +47,14 @@ defmodule NodeWire.Session do
           end
 
         {:error, reason} ->
-          stop(connect_error(reason), s)
+          stop(reason, s)
       end
     end)
   end
 
-  # A failed hostname check is reported by :ssl as a handshake failure.
-  @verification_alerts [
-    :bad_certificate,
-    :unsupported_certificate,
-    :certificate_revoked,
-    :certificate_expired,
-    :certificate_unknown,
-    :unknown_ca,
-    :handshake_failure
-  ]
-
-  defp connect_error({:tls_alert, {alert, _}}) when alert in @verification_alerts,
-    do: :tls_verification_failed
-
-  defp connect_error({:tls_alert, _}), do: :tls_handshake_failed
-  defp connect_error(_), do: :connect_failed
-
-  def handle_call({:bootstrap, socket}, {worker, _}, s) do
+  def handle_call({:bootstrap, link}, {worker, _}, s) do
     Process.link(worker)
-    s = %{s | socket: socket}
+    s = %{s | link: link}
     NodeWire.Events.emit(:tls_connected, s.conn)
 
     guarded(s, fn ->
@@ -90,16 +63,7 @@ defmodule NodeWire.Session do
           {:reply, :ok, s}
 
         {:error, r, s} ->
-          if r in [
-               :authentication_failed,
-               :duplicate_identity,
-               :incompatible_protocol,
-               :missing_capabilities
-             ],
-             do: :ssl.send(socket, Control.encode(:reject, %{"code" => Atom.to_string(r)}))
-
-          cleanup(r, s)
-          {:stop, :normal, {:error, r}, s}
+          {:stop, :normal, {:error, r}, cleanup(r, rejection(s, r))}
       end
     end)
   end
@@ -138,38 +102,19 @@ defmodule NodeWire.Session do
         {:reply, {:error, r}, s}
 
       {:fatal, r, s} ->
-        cleanup(send_failure(r, s), s)
-        {:stop, :normal, {:error, r}, s}
+        {:stop, :normal, {:error, r}, cleanup(send_failure(r, s), s)}
     end
   end
 
   def handle_call({:close, id, reason}, _, %{conn: %{id: id}} = s) do
-    :ssl.send(s.socket, Control.encode(:close, %{"reason" => safe_close(reason)}))
-    cleanup(Control.decode_close_reason(safe_close(reason)), s)
-    {:stop, :normal, :ok, s}
+    {reason, s} = goodbye(s, reason)
+    {:stop, :normal, :ok, cleanup(reason, s)}
   end
 
   def handle_call(_, _, s), do: {:reply, {:error, :stale_connection}, s}
 
   def handle_info({:DOWN, _, :process, manager, _}, %{manager: manager} = s),
     do: stop(:transport_closed, s)
-
-  def handle_info({:ssl, socket, frame}, %{socket: socket} = s) do
-    guarded(s, fn ->
-      case incoming(s, frame) do
-        {:ok, s} ->
-          :ssl.setopts(socket, active: :once)
-          {:noreply, s}
-
-        {:error, r, s} ->
-          NodeWire.Events.emit(:frame_rejected, s.conn, NodeWire.Events.reason(r))
-          stop(r, s)
-      end
-    end)
-  end
-
-  def handle_info({:ssl_closed, socket}, %{socket: socket} = s), do: stop(:transport_closed, s)
-  def handle_info({:ssl_error, socket, _}, %{socket: socket} = s), do: stop(:transport_closed, s)
 
   def handle_info({:nw_timer, kind, token}, s) do
     if s.timers[kind] && elem(s.timers[kind], 0) == token do
@@ -181,9 +126,9 @@ defmodule NodeWire.Session do
           stop(:heartbeat_timeout, s)
 
         :send_heartbeat ->
-          case :ssl.send(s.socket, Control.encode(:heartbeat, nil)) do
-            :ok -> {:noreply, timer(s, kind, s.c.heartbeat[:send_interval_ms])}
-            _ -> stop(:transport_closed, s)
+          case send_control(s, Control.encode(:heartbeat, nil)) do
+            {:ok, s} -> {:noreply, timer(s, kind, s.c.heartbeat[:send_interval_ms])}
+            {:error, _, s} -> stop(:transport_closed, s)
           end
       end
     else
@@ -201,25 +146,36 @@ defmodule NodeWire.Session do
     end
   end
 
-  def handle_info(message, s)
-      when is_tuple(message) and
-             elem(message, 0) in [
-               :ssl,
-               :ssl_closed,
-               :ssl_error,
-               :ssl_passive,
-               :nodewire_app,
-               :nw_timer
-             ],
-      do: {:noreply, s}
+  def handle_info(message, s) do
+    case s.link && s.c.transport_module.handle_message(message, s.link) do
+      {events, link} -> events(%{s | link: link}, events)
+      # Reserved messages here are left over from an old connection or timer.
+      _ -> if reserved_message?(message, s), do: {:noreply, s}, else: app_info(message, s)
+    end
+  end
 
-  def handle_info(message, s), do: app_info(message, s)
+  defp events(s, []), do: {:noreply, s}
+  defp events(s, [{:closed, reason} | _]), do: stop(reason, s)
 
-  defp reserved_message?(message) when is_tuple(message) and tuple_size(message) > 0,
-    do:
-      elem(message, 0) in [:ssl, :ssl_closed, :ssl_error, :ssl_passive, :nodewire_app, :nw_timer]
+  defp events(s, [{:frame, frame} | rest]) do
+    guarded(s, fn ->
+      case incoming(s, frame) do
+        {:ok, s} ->
+          events(next(s), rest)
 
-  defp reserved_message?(_), do: false
+        {:error, r, s} ->
+          NodeWire.Events.emit(:frame_rejected, s.conn, NodeWire.Events.reason(r))
+          stop(r, s)
+      end
+    end)
+  end
+
+  defp reserved_message?(message, _)
+       when is_tuple(message) and tuple_size(message) > 0 and
+              elem(message, 0) in [:nodewire_app, :nw_timer],
+       do: true
+
+  defp reserved_message?(message, s), do: s.c.transport_module.own_message?(message)
 
   defp app_info(message, s) do
     guarded(s, fn ->
@@ -237,7 +193,7 @@ defmodule NodeWire.Session do
          _,
          %{conn: %{id: id}, negotiated: true} = s
        ) do
-    if reserved_message?(message) do
+    if reserved_message?(message, s) do
       NodeWire.Admission.release(s.conn.admission, token)
     else
       send(self(), {:nodewire_app, id, token, queued_at, message})
@@ -268,11 +224,17 @@ defmodule NodeWire.Session do
   defp server_handshake(s) do
     NodeWire.Events.emit(:handshake_started, s.conn)
 
-    with {:ok, frame} <- :ssl.recv(s.socket, 0, s.c.handshake_timeout),
-         {:ok, :hello, hello} <- Control.decode(frame, s.c.limits[:max_handshake_packet_bytes]),
+    case recv_control(s) do
+      {:ok, frame, s} -> hello(s, frame)
+      {:error, _, s} -> {:error, :invalid_handshake, s}
+    end
+  end
+
+  defp hello(s, frame) do
+    with {:ok, :hello, hello} <- Control.decode(frame, s.c.limits[:max_handshake_packet_bytes]),
          {:ok, {m, caps}} <- Negotiation.select(s.c.protocols, hello, s.c.required),
          {:ok, app} <- invoke(s, :init, [s.c.args]) do
-      s = %{s | app: app, conn: peer(s.conn, s.socket)}
+      s = %{s | app: app, conn: peer(s)}
 
       case invoke(s, :authenticate, [hello["credentials"], s.conn, app]) do
         {:ok, identity, app} ->
@@ -288,9 +250,9 @@ defmodule NodeWire.Session do
                     "capabilities" => caps
                   })
 
-                case :ssl.send(s.socket, Control.encode(:accept, accept)) do
-                  :ok -> negotiated(s)
-                  _ -> {:error, :transport_closed, s}
+                case send_control(s, Control.encode(:accept, accept)) do
+                  {:ok, s} -> negotiated(s)
+                  {:error, _, s} -> {:error, :transport_closed, s}
                 end
 
               {:error, r} ->
@@ -311,7 +273,7 @@ defmodule NodeWire.Session do
 
   defp client_handshake(s) do
     NodeWire.Events.emit(:handshake_started, s.conn)
-    s = %{s | conn: peer(s.conn, s.socket)}
+    s = %{s | conn: peer(s)}
 
     with {:ok, app} <- invoke(s, :init, [s.c.args]),
          {:ok, credentials, app} <- invoke(%{s | app: app}, :handshake_data, [s.conn, app]) do
@@ -321,8 +283,8 @@ defmodule NodeWire.Session do
       with true <- Control.valid?(:hello, hello),
            frame = Control.encode(:hello, hello),
            true <- byte_size(frame) <= s.c.limits[:max_handshake_packet_bytes],
-           :ok <- :ssl.send(s.socket, frame),
-           {:ok, frame} <- :ssl.recv(s.socket, 0, s.c.handshake_timeout) do
+           {:ok, s} <- send_control(s, frame),
+           {:ok, frame, s} <- recv_control(s) do
         case Control.decode(frame, s.c.limits[:max_handshake_packet_bytes]) do
           {:ok, :accept, accept} ->
             case Negotiation.accept(s.c.protocols, accept, s.c.required) do
@@ -337,9 +299,10 @@ defmodule NodeWire.Session do
             {:error, :invalid_handshake, s}
         end
       else
-        {:error, :timeout} -> {:error, :handshake_timeout, s}
-        {:error, :closed} -> {:error, :transport_closed, s}
-        _ -> {:error, :invalid_handshake, s}
+        {:error, :timeout, s} -> {:error, :handshake_timeout, s}
+        {:error, :closed, s} -> {:error, :transport_closed, s}
+        {:error, _, s} -> {:error, :invalid_handshake, s}
+        false -> {:error, :invalid_handshake, s}
       end
     else
       _ -> {:error, :application_rejected, s}
@@ -363,10 +326,26 @@ defmodule NodeWire.Session do
     )
   end
 
-  defp peer(conn, socket) do
-    case :ssl.peername(socket) do
-      {:ok, {address, port}} -> %{conn | peer: %{address: address, port: port}}
-      _ -> conn
+  defp send_control(s, frame) do
+    case s.c.transport_module.send_control(s.link, frame) do
+      {:ok, link} -> {:ok, %{s | link: link}}
+      {:error, reason, link} -> {:error, reason, %{s | link: link}}
+    end
+  end
+
+  defp recv_control(s) do
+    case s.c.transport_module.recv_control(s.link, s.c.handshake_timeout) do
+      {:ok, frame, link} -> {:ok, frame, %{s | link: link}}
+      {:error, reason, link} -> {:error, reason, %{s | link: link}}
+    end
+  end
+
+  defp next(s), do: %{s | link: s.c.transport_module.next(s.link)}
+
+  defp peer(s) do
+    case s.c.transport_module.peername(s.link) do
+      {:ok, {address, port}} -> %{s.conn | peer: %{address: address, port: port}}
+      _ -> s.conn
     end
   end
 
@@ -385,9 +364,12 @@ defmodule NodeWire.Session do
 
   defp negotiated(s) do
     NodeWire.Events.emit(:handshake_accepted, s.conn)
-    :ok = :ssl.setopts(s.socket, packet_size: s.c.limits[:max_packet_bytes])
-    s = %{s | negotiated: true}
-    s = if s.conn.phase == s.c.ready, do: s, else: timer(s, :readiness, s.c.readiness_timeout)
+    s = %{s | negotiated: true, link: s.c.transport_module.activate(s.link)}
+
+    s =
+      if s.conn.phase == s.c.ready,
+        do: enter_ready(s),
+        else: timer(s, :readiness, s.c.readiness_timeout)
 
     s =
       timer(s, :send_heartbeat, s.c.heartbeat[:send_interval_ms])
@@ -397,12 +379,8 @@ defmodule NodeWire.Session do
     if s.conn.phase == s.c.ready, do: publish(s, :ready)
 
     case callback(s, :handle_negotiated, [s.conn, s.app]) do
-      {:ok, s} ->
-        :ssl.setopts(s.socket, active: :once)
-        {:ok, s}
-
-      error ->
-        error
+      {:ok, s} -> {:ok, next(s)}
+      error -> error
     end
   end
 
@@ -498,21 +476,23 @@ defmodule NodeWire.Session do
               s.conn,
               %{message_type: name, bytes: byte_size(frame)},
               fn ->
-                :ssl.send(s.socket, frame)
+                s.c.transport_module.send_message(s.link, :default, make_ref(), frame)
               end
             )
 
           case write do
-            :ok ->
+            {:ok, link} ->
+              s = %{s | link: link}
+
               NodeWire.Events.emit(:send_accepted, s.conn, nil, %{bytes: byte_size(frame)}, %{
                 message_type: name
               })
 
               commit_sent(s, tag)
 
-            _ ->
+            {:error, link} ->
               NodeWire.Events.emit(:send_ambiguous, s.conn, :write_failed)
-              {:fatal, {:outcome_unknown, :write_failed}, s}
+              {:fatal, {:outcome_unknown, :write_failed}, %{s | link: link}}
           end
         else
           {:error, reason} ->
@@ -685,8 +665,8 @@ defmodule NodeWire.Session do
           phase(s, next)
 
         {:close, reason} ->
-          :ssl.send(s.socket, Control.encode(:close, %{"reason" => safe_close(reason)}))
-          {:error, Control.decode_close_reason(safe_close(reason)), s}
+          {reason, s} = goodbye(s, reason)
+          {:error, reason, s}
       end
 
     case result do
@@ -710,14 +690,16 @@ defmodule NodeWire.Session do
 
   defp phase(s, next) do
     if next in s.c.phases[s.conn.phase].next do
+      previous = s.conn.phase
       conn = %{s.conn | phase: next}
 
-      case invoke(s, :handle_phase_change, [s.conn.phase, next, conn, s.app]) do
+      case invoke(s, :handle_phase_change, [previous, next, conn, s.app]) do
         {:noreply, app} ->
           # publish/2 emits :phase_changed itself unless it announces :ready instead.
           if next == s.c.ready, do: NodeWire.Events.emit(:phase_changed, conn)
           s = %{s | conn: conn, app: app}
           s = if next == s.c.ready, do: cancel(s, :readiness), else: s
+          s = ordering_point(s, previous, next)
           publish(s, if(next == s.c.ready, do: :ready, else: :phase_changed))
           {:ok, s}
 
@@ -728,6 +710,38 @@ defmodule NodeWire.Session do
       {:error, :invalid_phase_transition, s}
     end
   end
+
+  defp ordering_point(s, phase, phase), do: s
+  defp ordering_point(%{c: %{ready: ready}} = s, _, ready), do: enter_ready(s)
+
+  defp ordering_point(%{c: %{ready: ready}} = s, ready, _),
+    do: %{s | link: s.c.transport_module.ordering_point(s.link, :leave)}
+
+  defp ordering_point(s, _, _), do: s
+
+  defp enter_ready(s) do
+    link = s.c.transport_module.ordering_point(s.link, :enter)
+    link = if s.lanes_allowed, do: link, else: s.c.transport_module.allow_lanes(link)
+    %{s | link: link, lanes_allowed: true}
+  end
+
+  # The frame is sent by cleanup/2, because a transport may discard unsent data on close.
+  defp goodbye(s, reason) do
+    code = safe_close(reason)
+    frame = Control.encode(:close, %{"reason" => code})
+    {Control.decode_close_reason(code), %{s | goodbye: frame}}
+  end
+
+  defp rejection(s, r)
+       when r in [
+              :authentication_failed,
+              :duplicate_identity,
+              :incompatible_protocol,
+              :missing_capabilities
+            ],
+       do: %{s | goodbye: Control.encode(:reject, %{"code" => Atom.to_string(r)})}
+
+  defp rejection(s, _), do: s
 
   defp timer(s, _, nil), do: s
 
@@ -764,8 +778,7 @@ defmodule NodeWire.Session do
   end
 
   defp stop(r, s) do
-    cleanup(r, s)
-    {:stop, :normal, s}
+    {:stop, :normal, cleanup(r, s)}
   end
 
   defp cleanup(r, s) do
@@ -776,7 +789,7 @@ defmodule NodeWire.Session do
     if r in [:heartbeat_timeout, :readiness_timeout], do: NodeWire.Events.emit(r, s.conn)
     NodeWire.Events.emit(:connection_closed, s.conn, NodeWire.Events.reason(r))
     if s.manager, do: send(s.manager, {:failed, self(), r})
-    if s.socket, do: :ssl.close(s.socket)
+    s = close(s)
 
     try do
       if s.app, do: invoke(s, :handle_disconnect, [r, s.conn, s.app])
@@ -785,6 +798,15 @@ defmodule NodeWire.Session do
     catch
       _, _ -> :ok
     end
+
+    s
+  end
+
+  defp close(%{link: nil} = s), do: s
+
+  defp close(s) do
+    s.c.transport_module.close(s.link, s.goodbye, @close_timeout_ms)
+    %{s | link: nil}
   end
 
   defp release_identity(%{registry: nil}, _reason), do: :ok
@@ -796,7 +818,7 @@ defmodule NodeWire.Session do
   end
 
   def terminate(_, s) do
-    if s.socket, do: :ssl.close(s.socket)
+    close(s)
     if s.conn.admission, do: GenServer.stop(s.conn.admission, :normal)
   catch
     :exit, _ -> :ok

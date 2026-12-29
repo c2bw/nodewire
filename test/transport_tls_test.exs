@@ -106,6 +106,14 @@ defmodule NodeWire.TransportTLSTest do
     assert {:error, :closed, _} = TLS.recv_control(client, 1000)
   end
 
+  test "a failed control frame reports the reason" do
+    {client, _} = connected()
+    TLS.close(client, nil, 0)
+    # :closed, or :einval while the socket is still shutting down.
+    assert {:error, reason, ^client} = TLS.send_control(client, "late")
+    assert reason in [:closed, :einval]
+  end
+
   test "messages are recognized by shape" do
     {client, _} = connected()
 

@@ -170,7 +170,8 @@ defmodule NodeWire.Transport.TLS do
   def send_control(conn, frame) do
     case :ssl.send(conn.socket, frame) do
       :ok -> {:ok, conn}
-      _ -> {:error, conn}
+      {:error, reason} when is_atom(reason) -> {:error, reason, conn}
+      _ -> {:error, :send_failed, conn}
     end
   end
 
@@ -187,7 +188,9 @@ defmodule NodeWire.Transport.TLS do
   end
 
   @impl true
-  def send_message(conn, _lane, _ref, frame), do: send_control(conn, frame)
+  def send_message(conn, _lane, _ref, frame) do
+    with {:error, _, conn} <- send_control(conn, frame), do: {:error, conn}
+  end
 
   @impl true
   def handle_message({:ssl, socket, frame}, %{socket: socket} = conn),
@@ -218,9 +221,10 @@ defmodule NodeWire.Transport.TLS do
   def allow_lanes(conn), do: conn
 
   @impl true
-  def close(conn, last_frame, _timeout_ms) do
+  def close(conn, last_frame, timeout_ms) do
     if last_frame, do: :ssl.send(conn.socket, last_frame)
-    :ssl.close(conn.socket)
+    # OTP 29 ignores the timeout once connected, and waits up to 5 s for the peer.
+    :ssl.close(conn.socket, timeout_ms)
     :ok
   end
 
