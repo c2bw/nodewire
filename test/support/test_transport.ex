@@ -82,7 +82,8 @@ defmodule NodeWire.TestTransport do
   def fail(owner, lane, before \\ []), do: control(owner, {:fail, lane, before})
   # Reports the given events, as if the network had caused them.
   def report(owner, events), do: control(owner, {:report, events})
-  def queued(owner, lane), do: control(owner, {:queued, lane})
+  def queued(owner, lane), do: length(refs(owner, lane))
+  def refs(owner, lane), do: control(owner, {:refs, lane})
   def calls(owner), do: control(owner, :calls)
 
   defp control(owner, request) do
@@ -240,8 +241,8 @@ defmodule NodeWire.TestTransport do
 
   defp handle_control({:report, events}, conn), do: {:ok, events, conn}
 
-  defp handle_control({:queued, lane}, conn),
-    do: {length(Map.get(conn.queues, lane, [])), [], conn}
+  defp handle_control({:refs, lane}, conn),
+    do: {for({ref, _} <- Map.get(conn.queues, lane, []), do: ref), [], conn}
 
   defp handle_control(:calls, conn), do: {Enum.reverse(conn.calls), [], conn}
 

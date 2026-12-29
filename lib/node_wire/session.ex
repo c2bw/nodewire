@@ -178,6 +178,19 @@ defmodule NodeWire.Session do
   defp noticed({:ok, s}), do: {:ok, s}
   defp noticed({:fatal, r, s}), do: {:error, send_failure(r, s), s}
 
+  # The peer's reason, if its CLOSE was held while a handler waited.
+  defp held_close(s) do
+    Enum.find_value(s.events, fn event ->
+      with {:frame, frame} <- event,
+           {:ok, 1, _, _} <- Wire.decode(frame, s.c.limits[:max_packet_bytes]),
+           {:ok, :close, %{"reason" => reason}} <- control(s, frame) do
+        Control.decode_close_reason(reason)
+      else
+        _ -> nil
+      end
+    end)
+  end
+
   # The connection is closing, but these callers' writes are known to have failed.
   defp fail(s) do
     for {:send_failed, ref} <- s.events, reduce: %{s | events: []} do
@@ -195,7 +208,7 @@ defmodule NodeWire.Session do
     if overfull?(s, lane) do
       case Enum.split_while(s.events, &match?({:frame, _}, &1)) do
         {_, []} ->
-          {events, link} = s.c.transport_module.await(s.link)
+          {events, link} = keeping(s, fn -> s.c.transport_module.await(s.link) end)
           drain(%{s | link: link, events: s.events ++ events}, lane)
 
         {frames, [event | rest]} ->
@@ -473,7 +486,7 @@ defmodule NodeWire.Session do
   defp incoming(s, frame) do
     case Wire.decode(frame, s.c.limits[:max_packet_bytes]) do
       {:ok, 1, _, _} ->
-        case Control.decode(frame, s.c.limits[:max_control_packet_bytes]) do
+        case control(s, frame) do
           {:ok, :heartbeat, nil} ->
             {:ok, timer(s, :receive_heartbeat, s.c.heartbeat[:receive_timeout_ms])}
 
@@ -507,6 +520,8 @@ defmodule NodeWire.Session do
         {:error, :invalid_frame, s}
     end
   end
+
+  defp control(s, frame), do: Control.decode(frame, s.c.limits[:max_control_packet_bytes])
 
   defp decode_message(s, name, data) do
     case NodeWire.Codec.decode(s.conn.protocol.codec(), data) do
@@ -791,28 +806,21 @@ defmodule NodeWire.Session do
   defp actions(s, []), do: {:ok, s}
 
   defp actions(s, [a | rest]) do
-    result =
-      case a do
-        {:send, message} ->
-          outgoing(s, message, [])
-
-        {:send, message, opts} ->
-          outgoing(s, message, opts)
-
-        {:phase, next} ->
-          phase(s, next)
-
-        {:close, reason} ->
-          {reason, s} = goodbye(s, reason)
-          {:error, reason, s}
-      end
-
-    case result do
+    case keeping(s, fn -> action(s, a) end) do
       {:ok, s} -> actions(s, rest)
       {:error, r} -> {:error, send_failure(r, s), s}
       {:fatal, r, s} -> {:error, send_failure(r, s), s}
       other -> other
     end
+  end
+
+  defp action(s, {:send, message}), do: outgoing(s, message, [])
+  defp action(s, {:send, message, opts}), do: outgoing(s, message, opts)
+  defp action(s, {:phase, next}), do: phase(s, next)
+
+  defp action(s, {:close, reason}) do
+    {reason, s} = goodbye(s, reason)
+    {:error, reason, s}
   end
 
   # Converts a send result into the reason for closing the connection. A failed
@@ -905,14 +913,21 @@ defmodule NodeWire.Session do
   defp safe_reason(_), do: :internal_error
 
   defp guarded(s, fun) do
-    try do
-      fun.()
-    rescue
-      error in NodeWire.Error -> stop(error, s)
-      _ -> stop(:callback_failed, s)
-    catch
-      _, _ -> stop(:callback_failed, s)
-    end
+    keeping(s, fun)
+  catch
+    {:crashed, reason, s} -> stop(reason, s)
+  end
+
+  # Passes a crash to guarded/2 with this state, which it doesn't have if the crash
+  # follows a wait. The innermost state is the latest.
+  defp keeping(s, fun) do
+    fun.()
+  rescue
+    error in NodeWire.Error -> throw({:crashed, error, s})
+    _ -> throw({:crashed, :callback_failed, s})
+  catch
+    {:crashed, _, _} = crash -> throw(crash)
+    _, _ -> throw({:crashed, :callback_failed, s})
   end
 
   defp stop(r, s) do
@@ -920,6 +935,7 @@ defmodule NodeWire.Session do
   end
 
   defp cleanup(r, s) do
+    r = if r == :transport_closed, do: held_close(s) || r, else: r
     s = fail(s)
 
     if not s.negotiated,

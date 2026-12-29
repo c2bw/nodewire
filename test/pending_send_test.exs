@@ -23,6 +23,9 @@ defmodule NodeWire.PendingSendHandler do
     {:noreply, s}
   end
 
+  def handle_phase_change(_, :crash, _, _), do: raise("secret exception")
+  def handle_phase_change(_, _, _, s), do: {:noreply, s}
+
   def handle_info({:actions, actions}, _, s), do: {:noreply, s, actions}
 
   def handle_info(message, _, s) do
@@ -54,10 +57,15 @@ defmodule NodeWire.PendingSendTest do
     )
   end
 
-  defp pair(extra \\ []) do
+  defp pair(extra \\ [], client_extra \\ []) do
     server = start_supervised!({Server, TestTLS.server_opts(self(), opts(0, extra))})
     port = Server.port(server)
-    client = start_supervised!({Client, TestTLS.client_opts(self(), port, opts(port, extra))})
+
+    client =
+      start_supervised!(
+        {Client, TestTLS.client_opts(self(), port, opts(port, extra ++ client_extra))}
+      )
+
     assert_receive {:nodewire, :connected, conn, nil}, 2000
     eventually(fn -> Client.status(client).connection end)
     owner = Client.status(client).connection.owner
@@ -343,6 +351,79 @@ defmodule NodeWire.PendingSendTest do
       stop_supervised!(Client)
       stop_supervised!(Server)
     end
+  end
+
+  test "a CLOSE held during a handler's wait still gives the reason" do
+    client_extra = [
+      reconnect: [enabled: true, initial_interval_ms: 10, interval_ms: 20],
+      reconnect_policy: %{server_shutdown: :permanent}
+    ]
+
+    %{client: client, owner: owner} =
+      pair = pair([limits: [max_lane_pending_messages: 1]], client_extra)
+
+    blocked(pair, chunks(1..3), 2)
+    close = NodeWire.Control.encode(:close, %{"reason" => "server_shutdown"})
+    TestTransport.report(owner, [{:frame, frame({:job, 4})}, {:frame, "junk"}, {:frame, close}])
+    TestTransport.report(owner, [{:closed, :transport_closed}])
+
+    assert reason(client) == :server_shutdown
+    refute_receive {:nodewire, :connected, _, _}, 200
+    assert %{state: :disconnected, reason: :server_shutdown} = Client.status(client)
+    refute_received {:got, :client, _}
+  end
+
+  test "a held frame that isn't a valid CLOSE gives no reason" do
+    # The limit is smaller than a CLOSE with its padding.
+    limits = [max_lane_pending_messages: 1, max_control_packet_bytes: 64]
+    body = ~s({"reason":"server_shutdown"})
+
+    for invalid <- [
+          "junk",
+          NodeWire.Wire.encode(1, 5, "{"),
+          NodeWire.Wire.encode(1, 5, ~s({"reason":"unknown"})),
+          NodeWire.Wire.encode(1, 5, body <> String.duplicate(" ", 64)),
+          NodeWire.Wire.encode(1, 3, ~s({"code":"server_busy"})),
+          NodeWire.Control.encode(:heartbeat, nil)
+        ] do
+      %{client: client, owner: owner} = pair = pair(limits: limits)
+      blocked(pair, chunks(1..3), 2)
+      TestTransport.report(owner, [{:frame, invalid}, {:closed, :transport_closed}])
+      assert reason(client) == :transport_closed
+      stop_supervised!(Client)
+      stop_supervised!(Server)
+    end
+  end
+
+  test "a crash after a handler's wait keeps what the wait learned" do
+    states = %{ready: policy([:crash]), crash: policy([])}
+
+    %{client: client, owner: owner, client_conn: conn} =
+      pair =
+      pair(
+        limits: [max_lane_pending_messages: 2],
+        phases: [initial: :ready, ready: :ready, states: states]
+      )
+
+    TestTransport.stall(owner, @files)
+
+    # A plain call, unlike GenServer.call, shows every reply.
+    {:ok, token, _} = NodeWire.Admission.checkout(conn.admission, @files, 1)
+    tag = make_ref()
+    request = {:admitted, token, System.monotonic_time(), {:send, {:chunk, 1}, []}}
+    send(owner, {:"$gen_call", {self(), tag}, request})
+    eventually(fn -> TestTransport.queued(owner, @files) == 1 end)
+    task = stalled_send(pair, {:chunk, 2})
+
+    :ok = Connection.notify(conn, {:actions, chunks(3..5) ++ [phase: :crash]})
+    eventually(fn -> TestTransport.queued(owner, @files) == 5 end)
+    [first, second, third | _] = TestTransport.refs(owner, @files)
+    TestTransport.report(owner, [{:sent, first}, {:sent, third}, {:send_failed, second}])
+
+    assert Task.await(task) == @write_failed
+    assert %NodeWire.Error{stage: :callback, code: :handle_phase_change} = reason(client)
+    assert_received {^tag, :ok}
+    refute_receive {^tag, _}, 50
   end
 
   test "a handler doesn't wait past events reported along with its message" do

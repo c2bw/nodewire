@@ -38,7 +38,13 @@ defmodule NodeWire.AdmissionTest do
   end
 
   test "caller death releases reservations before they enter the session" do
-    pid = admission(max_pending_messages: 1, max_pending_bytes: 100)
+    pid =
+      admission(
+        max_pending_messages: 1,
+        max_pending_bytes: 100,
+        max_lane_pending_messages: 1
+      )
+
     owner = self()
 
     {caller, ref} =
@@ -68,6 +74,7 @@ defmodule NodeWire.AdmissionTest do
     end)
 
     assert {:error, :stale_connection} = Admission.accept(pid, token)
+    assert :sys.get_state(pid).lanes == %{}
 
     assert {:ok, _, %{pending_messages: 1, pending_bytes: 100}} =
              Admission.checkout(pid, :default, 100)
