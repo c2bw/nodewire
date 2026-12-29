@@ -33,7 +33,7 @@ defmodule NodeWire.Server.Listener do
     # The server is still starting, or already stopping, when the listener could ask.
     listener = self()
 
-    spawn_link(fn ->
+    spawn(fn ->
       send(listener, {:sessions, NodeWire.Server.child(server, DynamicSupervisor)})
     end)
 
