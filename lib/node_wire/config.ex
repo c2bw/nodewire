@@ -11,6 +11,8 @@ defmodule NodeWire.Config do
     :initial,
     :ready,
     :transport,
+    :transport_module,
+    :transport_opts,
     :tls,
     :socket_flags,
     :limits,
@@ -23,6 +25,8 @@ defmodule NodeWire.Config do
     :tcp_user_timeout,
     :reconnect
   ]
+
+  @type t :: %__MODULE__{}
 
   @options [
     :name,
@@ -84,7 +88,7 @@ defmodule NodeWire.Config do
     unless reachable?(states, [initial], ready, []),
       do: raise(ArgumentError, "ready phase unreachable")
 
-    {:tls, transport} = Keyword.fetch!(opts, :transport)
+    {transport_module, transport} = NodeWire.Transport.resolve!(Keyword.fetch!(opts, :transport))
     check_keys!(transport, [:host, :port, :options], "transport options")
 
     # Erlang socket options may be bare atoms such as :inet6, which Keyword rejects.
@@ -173,7 +177,7 @@ defmodule NodeWire.Config do
     unless is_nil(tcp_user_timeout) or (is_integer(tcp_user_timeout) and tcp_user_timeout > 0),
       do: raise(ArgumentError, "invalid timer configuration")
 
-    %__MODULE__{
+    config = %__MODULE__{
       opts: opts,
       role: role,
       protocols: protocols,
@@ -183,6 +187,7 @@ defmodule NodeWire.Config do
       initial: initial,
       ready: ready,
       transport: transport,
+      transport_module: transport_module,
       tls: tls,
       socket_flags: socket_flags,
       limits: limits,
@@ -195,6 +200,8 @@ defmodule NodeWire.Config do
       tcp_user_timeout: tcp_user_timeout,
       reconnect: reconnect
     }
+
+    %{config | transport_opts: transport_module.validate!(transport, config)}
   end
 
   defp check_options!(opts, role) do
