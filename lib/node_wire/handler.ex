@@ -23,6 +23,8 @@ defmodule NodeWire.Handler do
       {:noreply, state, [{:send, {:ready, %{}}}, {:phase, :ready}]}
 
   `{:send, message, tag: tag}` invokes `handle_sent/3` after the local write.
+  `{:send, message, key: key}` [orders](ordering.html) a message with others that have
+  the same key, if its protocol names a group for it. Both can be given.
   `{:phase, phase}` must be listed in the current phase's `next`. `{:close, reason}`
   must be the last action. The list is checked before any action runs, but messages
   already written cannot be taken back if a later action fails.
@@ -90,9 +92,10 @@ defmodule NodeWire.Handler do
   @callback handle_info(term(), NodeWire.Conn.t(), state()) :: result()
 
   @doc """
-  Commits a tracking tag after a local SSL write, before the next frame or send response.
+  Commits a tracking tag after its message is written locally, before `send` returns.
 
-  Defaults to keeping state. Return no actions. A stop, exception or invalid
+  Later messages may already have been sent, and later actions run. Defaults to
+  keeping state. Return no actions. A stop, exception or invalid
   result closes the connection and makes the send outcome unknown: bytes may
   already have reached the peer. This is not a remote acknowledgment.
   """

@@ -25,9 +25,9 @@ defmodule NodeWire.Client do
   @doc """
   Sends through the current connection; returns `:not_connected` if unavailable.
 
-  Accepts `:timeout_ms` (default 5,000) and `:on_sent` tracking tags, as in
-  `NodeWire.Server.send/4`. Messages are never automatically replayed after
-  reconnect. See `NodeWire` for local-write success and unknown outcomes.
+  Accepts `:timeout_ms` (default 5,000), `:on_sent` tracking tags and an ordering
+  `:key`, as in `NodeWire.Server.send/4`. Messages are never automatically replayed
+  after reconnect. See `NodeWire` for local-write success and unknown outcomes.
   Return send actions from handlers instead of synchronously sending to yourself.
   """
   @spec send(GenServer.server(), NodeWire.message(), NodeWire.send_options()) ::

@@ -19,8 +19,9 @@ Handlers run inside the process that emits the event, so keep them fast.
 ## Metadata
 
 Every event has `connection_id`, `server` (the endpoint name, on clients too),
-`role`, `phase`, `protocol_id`, `protocol_version` and `reason`. Values that don't
-apply are `nil`. Payloads and credentials are never included.
+`role`, `transport` (`:tls` or `:quic`), `phase`, `protocol_id`, `protocol_version` and
+`reason`. Values that don't apply are `nil`. Payloads, credentials and ordering keys are
+never included.
 
 ## Performance events
 
@@ -28,9 +29,10 @@ apply are `nil`. Payloads and credentials are never included.
 | --- | --- | --- |
 | `:queue_wait` | `duration`, `queue_depth` | |
 | `:callback` | `duration`, `queue_depth` | `callback`, and `message_type` for message callbacks |
-| `:socket_write` | `duration`, `queue_depth`, `bytes` | `message_type` |
-| `:message_received` | `bytes` | `message_type` |
-| `:send_accepted` | `bytes` | `message_type` |
+| `:send_attempted` | | |
+| `:socket_write` | `duration`, `queue_depth`, `bytes` | `message_type`, `order` |
+| `:send_accepted` | `bytes` | `message_type`, `order` |
+| `:message_received` | `bytes` | `message_type`, `order` |
 | `:admission_accepted` | `pending_messages`, `pending_bytes` | |
 | `:admission_rejected` | `pending_messages`, `pending_bytes`, `bytes` | |
 
@@ -38,13 +40,22 @@ apply are `nil`. Payloads and credentials are never included.
 `:admission_rejected` means a caller got `{:error, :busy}`. Durations are in native
 time units; convert them with `System.convert_time_unit/3`.
 
+`order` is what the protocol [declares](ordering.md): a group name, `:none` or
+`:default`.
+
+Each send emits `:send_attempted` when it is handed to the transport. `:socket_write`
+follows once the transport has accepted or failed to write it, and its `duration`
+covers the time between them, including any wait behind other messages. Then comes
+`:send_accepted` or `:send_ambiguous`. A send that is lost because its connection ends
+emits nothing after `:send_attempted`.
+
 ## Lifecycle events
 
 These have no measurements. Failures are described in `reason`.
 
 | Event | When |
 | --- | --- |
-| `:tls_connected` | TLS is established |
+| `:tls_connected` | TLS is established, on QUIC too |
 | `:connection_refused` | A server turned a connection away before the handshake |
 | `:handshake_started`, `:handshake_accepted`, `:handshake_rejected` | During authentication and negotiation |
 | `:connected`, `:phase_changed`, `:ready` | The connection makes progress |
@@ -57,6 +68,7 @@ These have no measurements. Failures are described in `reason`.
 `:connection_refused` has the reason `:tls_handshake_failed`, `:max_handshakes` or
 `:max_connections`. The last two mean a [limit](https://hexdocs.pm/node_wire/NodeWire.html#module-limits)
 was reached. Port scans and load balancer health checks also cause
-`:tls_handshake_failed`.
+`:tls_handshake_failed`. On QUIC, clients that stall while connecting, or that are
+refused early because of `max_handshakes`, don't emit it.
 
 All events are also logged at debug level.

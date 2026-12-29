@@ -8,7 +8,7 @@ defmodule NodeWire.Conn do
     * `:phase` — the current phase.
     * `:peer` — the remote IP address and port, when known.
     * `:role` — `:server` or `:client`.
-    * `:transport` — the transport it runs on, `:tls`.
+    * `:transport` — the transport it runs on, `:tls` or `:quic`.
     * `:endpoint` — the endpoint's atom name, `nil` if it has none, or `:unnamed` for
       other kinds of name.
     * `:owner`, `:admission` — internal; do not use them.

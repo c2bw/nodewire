@@ -1,6 +1,6 @@
 defmodule NodeWire do
   @moduledoc """
-  Authenticated TLS connections between Elixir agents and servers.
+  Authenticated, encrypted connections between Elixir agents and servers, over TLS or QUIC.
 
   Define messages with `NodeWire.Protocol`, implement `NodeWire.Handler`, and
   supervise a `NodeWire.Server` or `NodeWire.Client`.
@@ -18,11 +18,13 @@ defmodule NodeWire do
     * `:phases` — `initial: atom, ready: atom, states: map`. Each state maps to
       `%{incoming: [message_name], outgoing: [message_name], next: [phase]}`.
       Names must exist in every configured protocol; ready must be reachable.
-    * `:transport` — `{:tls, options}` with `:port`, client `:host` (string or
-      charlist), and `:options` containing SSL options. Servers may use port 0.
-      Supply server `:certfile`/`:keyfile` and client trust roots such as
-      `:cacertfile`. Client verification defaults to `:verify_peer` with hostname
-      matching and SNI. Explicit `:verify_none` disables server authentication.
+    * `:transport` — `{:tls, options}` or `{:quic, options}`, with `:port`, client
+      `:host` (string or charlist), and `:options` for `:ssl` or `quicx`. Servers may
+      use port 0. Supply server `:certfile`/`:keyfile` and client trust roots such as
+      `:cacertfile`. Clients verify the server's certificate and hostname by default;
+      `verify: :verify_none` on TLS, or `verify: :none` on QUIC, disables server
+      authentication. QUIC needs the optional `quicx` dependency, and raises without
+      it. See [Choosing a transport](transports.html).
 
   Optional settings:
 
@@ -32,7 +34,7 @@ defmodule NodeWire do
     * `:handler_args` — argument to handler `init/1`, default `nil`. State is
       recreated for each connection, including reconnects.
     * `:handshake` — `timeout_ms: 10_000, required_capabilities: []`.
-    * `:tls_handshake_timeout_ms` — 5,000; a positive integer.
+    * `:tls_handshake_timeout_ms` — 5,000; a positive integer. Also applies to QUIC.
     * `:readiness_timeout_ms` — 35,000 after negotiation; reaching the ready
       phase cancels it. Heartbeats do not extend this deadline.
     * `:heartbeat` — `send_interval_ms` and `receive_timeout_ms`. Client defaults
@@ -40,10 +42,11 @@ defmodule NodeWire do
       the corresponding timer; other values must be positive integers.
     * `:send_timeout_ms` — 5,000; how long one socket write, including a
       heartbeat, may block before the connection closes. Raise it to send large
-      messages over slow links; see [Sending messages](sending-messages.html).
-    * `:tcp_user_timeout_ms` — client, Linux only; how long sent data may go
-      unacknowledged before the connection closes. Defaults to 30,000, or
-      `:send_timeout_ms` if larger. `nil` leaves it to the operating system. See
+      messages over slow links; see [Sending messages](sending-messages.html). On
+      QUIC, how long a message being written may make no progress.
+    * `:tcp_user_timeout_ms` — client, TLS on Linux only; raises with QUIC. How
+      long sent data may go unacknowledged before the connection closes. Defaults to
+      30,000, or `:send_timeout_ms` if larger. `nil` leaves it to the operating system. See
       [Connection lifecycle](connection-lifecycle.html#detecting-a-lost-server).
     * `:limits` — positive integer overrides listed below.
     * `:reconnect` — client `enabled: true, initial_interval_ms: 1_000,
@@ -56,10 +59,11 @@ defmodule NodeWire do
       `{:nodewire, :connected | :ready | :disconnected, conn, reason}`. Delivery
       is best effort; reconcile with `NodeWire.Server.connections/1`.
 
-  SSL framing, active mode, packet limits and send timeouts are managed by
+  On TLS, framing, active mode, packet limits and send timeouts are managed by
   NodeWire. Supplied `:active`, `:packet`, `:mode`, `:packet_size`, `:send_timeout`
   and `:send_timeout_close` values are overridden; use `:send_timeout_ms` instead.
-  `:nodelay` defaults to `true`, and a server's `:backlog` to 1,024.
+  `:nodelay` defaults to `true`, and a server's `:backlog` to 1,024. On QUIC, options
+  managed by NodeWire [raise](transports.html#options-that-differ).
 
   Unknown options, and options for the other kind of endpoint, raise `ArgumentError`.
 
@@ -72,14 +76,28 @@ defmodule NodeWire do
   | `:max_control_packet_bytes` | 16,384 |
   | `:max_connections` (server) | 1,024 |
   | `:max_handshakes` (server) | 1,024 |
-  | `:max_pending_messages` (per connection) | 256 |
-  | `:max_pending_bytes` (per connection) | 16,777,216, or `:max_packet_bytes` if larger |
+  | `:max_pending_messages` (per connection) | 256; on QUIC, four times `:max_lane_pending_messages` |
+  | `:max_pending_bytes` (per connection) | 16,777,216, or `:max_packet_bytes` if larger; on QUIC, four times `:max_lane_pending_bytes` |
+  | `:max_lane_pending_messages` (per lane) | 256 |
+  | `:max_lane_pending_bytes` (per lane) | 16,777,216, or `:max_packet_bytes` if larger |
+  | `:max_lanes` (QUIC, per connection) | 16 |
+  | `:max_receive_bytes` (QUIC, per connection) | 67,108,864, or four times `:max_packet_bytes` if larger |
+
+  A lane holds the messages that are [ordered](ordering.html) with each other: those of
+  one group and key, those without an `:order`, or all with `order: :none`. On TLS, a
+  lane limit you don't set is raised to match a larger limit for the connection.
+
+  `:max_lanes` is how many lanes the peer may use at a time, at most 1,024. Its default
+  lane, for messages without an `:order`, isn't counted, and `order: :none` messages use
+  up to four. `:max_receive_bytes` limits the incoming messages held for the counted
+  lanes, and can't be less than `:max_packet_bytes`. Both have no effect on TLS.
 
   Unknown limit names raise `ArgumentError`. A client also raises if its protocols
   and capabilities cannot fit `:max_handshake_packet_bytes`; raise that limit on
   both endpoints.
 
-  A request above `:max_pending_bytes` always returns `{:error, :busy}`. The JSON
+  A request above `:max_pending_bytes` or `:max_lane_pending_bytes` always returns
+  `{:error, :busy}`. The JSON
   codec has further fixed bounds. See [Sending messages](sending-messages.html)
   for how these limits interact.
   """

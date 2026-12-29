@@ -1,6 +1,9 @@
 # TLS
 
-Every connection uses TLS. Pass Erlang's `:ssl` options under `transport`:
+This guide covers the `:tls` transport. QUIC has TLS built in, but
+[some options differ](transports.md#options-that-differ).
+
+Pass Erlang's `:ssl` options under `transport`:
 
 ```elixir
 # Server
@@ -23,6 +26,9 @@ those are ignored.
 Replace the certificate and key files in place. New connections use them within a few
 minutes, because Erlang caches the files. To apply them immediately, call
 `:ssl.clear_pem_cache()` on the server. Existing connections aren't affected.
+
+A QUIC server reads the files only when it starts, so restart it after replacing them.
+That closes its connections, and the agents reconnect.
 
 ## IPv6
 
@@ -51,9 +57,9 @@ transport: {:tls, [host: "agents.internal", port: 5000, options: [verify: :verif
 
 ## Authenticating clients
 
-TLS proves the server's identity to the client. Your handler proves the client's:
-`handshake_data/2` sends credentials after TLS is established, and the server checks
-them in `authenticate/3`. Compare secrets in constant time. `:crypto.hash_equals/2`
+TLS proves the server's identity to the client, on QUIC too. Your handler proves the
+client's: `handshake_data/2` sends credentials after TLS is established, and the server
+checks them in `authenticate/3`. Compare secrets in constant time. `:crypto.hash_equals/2`
 needs inputs of equal length, so hash both first:
 
 ```elixir

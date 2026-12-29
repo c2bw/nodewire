@@ -5,8 +5,8 @@ some text, and the agent sends it back in capitals.
 
 ## 1. Create a certificate
 
-NodeWire always uses TLS, so the server needs a certificate. In an empty directory,
-create one for `localhost` with OpenSSL 3:
+NodeWire always encrypts connections, so the server needs a certificate. In an empty
+directory, create one for `localhost` with OpenSSL 3:
 
 ```sh
 openssl req -x509 -newkey rsa:2048 -nodes -days 30 \
@@ -27,7 +27,7 @@ Save this as `demo.exs` in the same directory. The numbered parts are explained
 below.
 
 ```elixir
-Mix.install([{:node_wire, "~> 0.1.3"}])
+Mix.install([{:node_wire, "~> 0.2.0"}])
 
 # 1. The messages both sides share
 defmodule MyApp.Wire do
@@ -146,6 +146,12 @@ If you get `{:error, :not_connected}`, check the agent for a reason:
 ```elixir
 NodeWire.Client.status(MyApp.Agent)
 ```
+
+## Try it over QUIC
+
+Add `{:quicx, "~> 0.1.3"}` to the list in `Mix.install`, and change `:tls` to `:quic`
+in both `transport` options. Everything else stays the same.
+[Choosing a transport](transports.md) explains when that is worth doing.
 
 ## Moving it into your applications
 

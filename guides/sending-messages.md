@@ -11,9 +11,9 @@ Inside a handler, return a [`:send` action](handlers-and-phases.md#actions).
 
 ## What the result means
 
-`:ok` means the message was handed to the local TLS connection. It does **not**
-mean the peer received or processed it. If you need to know, have the peer reply
-with a message of its own.
+`:ok` means the message was handed to the local connection. It does **not** mean the
+peer received or processed it. If you need to know, have the peer reply with a message
+of its own.
 
 NodeWire never resends messages, including after a reconnect.
 
@@ -26,19 +26,42 @@ NodeWire never resends messages, including after a reconnect.
 | `{:invalid_outbound, error}` | Failed validation, encoding or a size limit | No, fix the message |
 | `{:outcome_unknown, reason}` | It may or may not have been sent | Only if a duplicate is harmless |
 
-`timeout_ms` (5 seconds by default) limits how long the caller waits for the
-connection process. When it expires you get `{:outcome_unknown, :timeout}`, and the
-message may still be sent.
+`timeout_ms` (5 seconds by default) limits how long the caller waits for the message to
+be written. When it expires you get `{:outcome_unknown, :timeout}`, and the message may
+still be sent. Raise it for large messages on slow links.
 
 To update handler state after a write, pass `on_sent: tag`. The connection then
-calls `handle_sent/3` before returning `:ok`.
+calls `handle_sent/3` before returning `:ok`. Messages sent later may already have
+gone out by then.
+
+To let messages overtake each other, give them an [order](ordering.md) and, if you
+like, a `key`:
+
+```elixir
+NodeWire.Client.send(MyApp.AgentClient, {:chunk, chunk}, key: "file-7")
+```
 
 ## Queue limits
 
-Each connection accepts up to 256 pending requests or 16 MiB, whichever comes
-first. Beyond that, `send` and `notify` return `{:error, :busy}`. A notification
-counts until its `handle_info/3` callback finishes. Actions returned by handlers
-don't count.
+Each connection accepts a limited number of pending requests. Beyond either limit,
+`send` and `notify` return `{:error, :busy}`:
+
+| | Requests | Size |
+| --- | --- | --- |
+| TLS | 256 | 16 MiB |
+| QUIC, in total | 1,024 | 64 MiB |
+| QUIC, for each [group and key](ordering.md) | 256 | 16 MiB |
+
+The last row keeps one stalled transfer from using up the whole allowance. Messages
+without an `order:` count as one group, and so do `:none` messages. Notifications only
+count toward the total, until their `handle_info/3` callback finishes.
+
+Actions returned by handlers don't count. On QUIC, a handler that has more than 256
+messages or 16 MiB of its own waiting in one group and key is held until some are
+written, and its connection handles nothing else meanwhile. Nothing limits them across
+keys, so don't return a lot of data under many different keys at once.
+
+[All options](https://hexdocs.pm/node_wire/NodeWire.html#module-limits) lists the settings.
 
 ## Message size
 
@@ -49,7 +72,7 @@ limit on **both** endpoints:
 limits: [max_packet_bytes: 64 * 1024 * 1024]
 ```
 
-This also raises the default queue limit to match. If you set `max_pending_bytes`
+This also raises the default queue limits to match. If you set `max_pending_bytes`
 yourself, keep it above your largest message; anything bigger always gets `:busy`.
 
 The sender only knows its own limit. If the receiver's is lower, `send` returns
@@ -59,12 +82,14 @@ JSON messages also have [nesting and collection limits](protocols.md#choosing-a-
 
 ## Large messages on slow links
 
-Everything on a connection is sent in order, so a large message holds up the
+On TLS, everything on a connection is sent in order, so a large message holds up the
 heartbeats behind it. On a slow link this can close a working connection and lose
 the message, even after `send` returned `:ok`.
 
-**Splitting data into smaller messages is the best fix.** Otherwise, estimate how
-long your largest message takes on your slowest link and raise two timeouts:
+**Splitting data into smaller messages is the best fix.** [QUIC](transports.md) also
+avoids the problem: heartbeats don't wait for messages, and neither do messages with
+another [order](ordering.md). Otherwise, estimate how long your largest message takes on
+your slowest link and raise two timeouts:
 
 | Setting | Where | Set it above |
 | --- | --- | --- |

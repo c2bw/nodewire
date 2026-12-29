@@ -179,7 +179,8 @@ replaces the `reserved_message?/1` list.
   or `:max_packet_bytes` if larger) stop one stalled lane from using the whole
   allowance. `:max_pending_messages` and `:max_pending_bytes` remain the totals for the
   connection. On QUIC their defaults become four times the lane limits; on TLS they
-  don't change. Limits set by the user always apply as given. **[call]**
+  don't change, and an unset lane limit is raised to a larger total.
+  Limits set by the user always apply as given. **[call]**
 - Handler actions don't count toward admission today, and are held back only because
   writes block. When a lane's unfinished handler sends exceed the lane limit, the
   session blocks until it drains, which is today's behavior. Without this, a handler
@@ -206,7 +207,12 @@ version and the number of lanes it accepts. NodeWire's own HELLO and ACCEPT don'
 On every stream, records are a type byte, a 32-bit length and a body.
 
 The server doesn't read lanes until negotiation succeeds, so an unauthenticated client
-can't deliver messages.
+can't deliver messages. It refuses a client that opens a lane before ACCEPT, as honest
+ones never do. It can't check while `authenticate/3` runs, so until then such a client
+can fill the connection's receive window.
+
+Only the latest heartbeat that the session hasn't handled yet is kept, so that a peer
+can't fill memory with them while a handler waits.
 
 ### Lane lifecycle **[call]**
 
@@ -266,7 +272,8 @@ could leave the control stream with no credit, and heartbeats would then fail.
   up to `:max_packet_bytes`, so a stalled transfer on another lane can't leave it
   without room. It still waits at ordering points.
 - A connection therefore buffers at most `:max_receive_bytes` plus `:max_packet_bytes`,
-  plus one chunk of up to 64 KiB per stream.
+  plus one chunk of up to 64 KiB per stream. That counts message bytes. The memory
+  behind them can be about 1.5 times as much, because buffers grow in steps.
 - Lanes with complete messages are served in turn, so a busy one can't starve the rest.
 - The QUIC stream limit is set to twice `:max_lanes` plus two, because `quicx` opens
   streams synchronously and returned credit can arrive after DONE. If opening with a
@@ -296,21 +303,25 @@ supervised GenServers.
 - `:max_handshakes` maps to `max_pending_handshakes`.
 - At `:max_connections`, the worker answers on the control stream with REJECT
   `server_busy`, so clients see the same reason as on TLS.
-- Failed handshakes emit `:connection_refused`.
+- Failed handshakes emit `:connection_refused`. Clients that stall, or that `quicx`
+  refuses at `max_pending_handshakes`, don't, as `quicx` doesn't report them.
+- `listen` retries for up to 2 seconds while the port is taken. A closed listener keeps
+  its port until its connections have drained, so a restart would otherwise fail.
 
 ### Options
 
 NodeWire owns `:alpn`, the stream limits, `:datagrams` (off), `:early_data` (off),
-`:handshake_timeout` and `:timeout`; passing one raises. It also defaults
-`keep_alive_interval` to 10 seconds on clients. Otherwise QUIC's 30-second idle limit
+`:handshake_timeout`, `:max_pending_handshakes` and `:timeout`; passing one raises. It
+also defaults `keep_alive_interval` to 10 seconds on clients. Otherwise QUIC's 30-second idle limit
 would drop quiet connections that have heartbeats turned off. That idle limit also
 notices a server that has vanished, replacing `:tcp_user_timeout_ms`.
 
 ## Telemetry
 
 Existing events keep their names on both transports, including `:tls_connected`, since
-QUIC uses TLS 1.3. All events gain `transport` metadata. Message events gain `order`,
-the declared group, but never the key, which may be sensitive. `:socket_write` measures
+QUIC uses TLS 1.3. All events gain `transport` metadata. `:message_received`,
+`:socket_write` and `:send_accepted` gain `order`, the declared group, but never the key,
+which may be sensitive. `:socket_write` measures
 from handing over the message until the transport accepts it.
 
 ## Delivery order

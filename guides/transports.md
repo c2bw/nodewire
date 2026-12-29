@@ -1,0 +1,193 @@
+# Choosing a transport
+
+NodeWire runs over TLS or QUIC. Your protocols, handlers and phases are the same on
+both; only the `transport` option changes.
+
+**Use TLS unless you have a reason not to.** It needs no extra dependency and gets
+through almost any network. It is the better choice when:
+
+- agents are behind firewalls or proxies that only allow TCP
+- your messages are small, or all have to arrive in order
+- agents run on a platform without a [prebuilt `quicx`](#adding-quic)
+- agents still use NodeWire 0.1.x, which only has TLS
+- you want to [renew certificates](tls.md#renewing-certificates) without closing
+  connections
+
+**Use QUIC when large transfers share a connection with messages that shouldn't wait
+for them.** TLS sends everything in one line, so a large message delays the ones behind
+it, including heartbeats. QUIC, which runs over UDP, can send several messages side by
+side, and a lost packet only delays the ones it belongs to. For this to help, you must
+[say which messages needn't wait](ordering.md). Heartbeats never do.
+
+One server uses one transport, and a client doesn't fall back from one to the other. To
+serve both, or to move agents gradually, [run two servers](#running-both).
+
+## Configuration
+
+On TLS, `options` are those of Erlang's `:ssl`:
+
+```elixir
+# Server
+transport: {:tls, [port: 5000, options: [certfile: "server.pem", keyfile: "server.key"]]}
+
+# Client
+transport: {:tls, [host: "agents.example.com", port: 5000, options: [cacertfile: "ca.pem"]]}
+```
+
+On QUIC, they are those of [`quicx`](https://hexdocs.pm/quicx/operations.html). The
+common ones have the same names:
+
+```elixir
+# Server
+transport: {:quic, [port: 5000, options: [certfile: "server.pem", keyfile: "server.key"]]}
+
+# Client
+transport: {:quic, [host: "agents.example.com", port: 5000, options: [cacertfile: "ca.pem"]]}
+```
+
+QUIC has TLS 1.3 built in, so it uses the same certificates and is as secure.
+`conn.transport` tells a handler which one it is on.
+
+## Adding QUIC
+
+1. Add `quicx` beside NodeWire, on the server and on every agent:
+
+   ```elixir
+   {:node_wire, "~> 0.2.0"},
+   {:quicx, "~> 0.1.3"}
+   ```
+
+   It is prebuilt for Linux on x86_64 and ARM64 (glibc 2.36 or later, or musl) and for
+   macOS 13 or later on Apple Silicon. Elsewhere, such as on Windows, you must
+   [build it from source](https://hexdocs.pm/quicx/readme.html#building-from-source).
+
+2. Open the **UDP** port on the server's firewall. A rule for TCP doesn't cover it, and
+   a load balancer in between must forward UDP.
+
+3. Change `:tls` to `:quic` on both sides, and check the
+   [options that differ](#options-that-differ).
+
+If nothing answers, for example because UDP is blocked, the client reports
+`:connect_failed` after `tls_handshake_timeout_ms` (5 seconds by default) and tries
+again later.
+
+## Options that differ
+
+| | TLS | QUIC |
+| --- | --- | --- |
+| Accept any server certificate | `verify: :verify_none` | `verify: :none` |
+| Without `cacertfile` | Connecting fails | Trusts the system's CAs |
+| File names | Strings or charlists | Strings |
+| IPv6 server | `:inet6` | `ip: "::"`; on Linux this accepts IPv4 too |
+| IPv6 client | `:inet6` | Automatic |
+| Require client certificates | `verify: :verify_peer, fail_if_no_peer_cert: true` | `verify_client: :required` |
+| Notice a vanished peer | `tcp_user_timeout_ms` | `max_idle_timeout` |
+| Use a renewed certificate | Replace the files | Replace the files and restart the server |
+
+[Turning off verification](tls.md#turning-off-verification) is as risky on QUIC as it
+is on TLS.
+
+On QUIC, NodeWire sets `:alpn`, `:max_streams`, `:max_uni_streams`, `:max_bidi_streams`,
+`:datagrams`, `:early_data`, `:handshake_timeout`, `:max_pending_handshakes` and
+`:timeout` itself, and raises if you pass one. Options that only `quicx` can check are
+found later: a server fails to start with `:invalid_options`, while a client reports
+`:connect_failed` and keeps retrying.
+
+## Timeouts
+
+**`tcp_user_timeout_ms`** doesn't apply to QUIC, and raises. A QUIC connection closes
+when nothing has arrived for 30 seconds, on either side and on every operating system.
+A lost server is noticed within about 40 seconds, as on TLS. To change this on the
+client:
+
+```elixir
+options: [cacertfile: "ca.pem", max_idle_timeout: 15_000, keep_alive_interval: 5_000]
+```
+
+If the two sides set different values for `max_idle_timeout`, the lower one counts.
+Clients send a packet every 10 seconds to keep quiet connections open. Keep
+`keep_alive_interval` well below the idle timeout.
+
+**`send_timeout_ms`** limits a whole message on TLS. On QUIC it means "no progress for
+this long": messages are written in pieces of up to 256 KiB, and each must be accepted
+in time. Large messages on slow links rarely need a higher value.
+
+## If one side is ready first
+
+Messages with an `order:` wait until the receiver is ready. Only about 1 MiB of each
+lane (`stream_window`) can be on its way until then. If more is sent, and the receiver
+takes longer than `send_timeout_ms` to become ready, the connection closes with
+`:transport_closed`.
+
+If one side's setup is much slower, wait for a message that says it is ready before
+sending it large data.
+
+## Memory
+
+Each QUIC connection can hold more data than a TLS one. These are limits, not
+reservations, and a quiet connection stays far below them:
+
+| Data | Default limit | Setting |
+| --- | --- | --- |
+| Received, but not yet read by NodeWire | 18 MiB | `connection_window` in `options` |
+| Incoming messages with an `order:` | 64 MiB | `max_receive_bytes` in `limits` |
+| The next incoming message without one | 16 MiB | `max_packet_bytes` in `limits` |
+| Queued by `send` and `notify` | 64 MiB | `max_pending_bytes` in `limits` |
+| Sent, but not yet confirmed | 18 MiB | `connection_window` in `options` |
+
+The limits count message bytes. Incoming buffers can take about 1.5 times as much
+memory. A handler's own sends are [limited separately](sending-messages.md#queue-limits).
+
+`connection_window` must be at least `(max_lanes + 2) * stream_window`, which is also
+its default, so lower one of those two instead:
+
+```elixir
+transport: {:quic, [port: 5000, options: [
+  certfile: "server.pem", keyfile: "server.key", stream_window: 256 * 1024
+]]},
+limits: [max_lanes: 8, max_receive_bytes: 16 * 1024 * 1024]
+```
+
+This lowers the first limit to 2.5 MiB and the second to 16 MiB. The cost is speed on
+distant links, because a lane can receive only one `stream_window` per round trip.
+
+## Exposed servers
+
+> #### Clients can use memory before they log in {: .warning}
+>
+> While `authenticate/3` runs, a QUIC server may hold up to `connection_window` (18 MiB
+> by default) of data for a client it hasn't accepted yet. Many such clients at once
+> could use up a server's memory.
+
+If untrusted machines can reach the server:
+
+- Keep `authenticate/3` fast.
+- Lower `max_connections` and `max_handshakes` to what you need. Both default to 1,024.
+- Lower `stream_window` or `max_lanes`, as shown above.
+
+The data is never handled, and a client that is refused or takes longer than the
+handshake's `timeout_ms` is dropped along with it.
+
+## Running both
+
+TCP and UDP ports are separate, so two servers can share a port number:
+
+```elixir
+children = [
+  {NodeWire.Server, [name: MyApp.TLSServer, transport: {:tls, tls}] ++ options},
+  {NodeWire.Server, [name: MyApp.QUICServer, transport: {:quic, quic}] ++ options}
+]
+```
+
+Each has its own connections, identities and limits. Look for an agent on both when you
+send to it.
+
+## Other differences
+
+- A server whose port is in use reports it after about 2 seconds, as `:bind`. It keeps
+  trying until then, because a port can stay busy briefly after a restart.
+- A client whose certificate is refused usually sees `:transport_closed`, not a
+  certificate error.
+- Clients that stall while connecting, or that `quicx` turns away because of
+  `max_handshakes`, emit no `:connection_refused` [event](telemetry.md).
+- If both sides close at the same moment, each may wait up to a second for the other.

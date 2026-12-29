@@ -18,7 +18,8 @@ defmodule NodeWire.Protocol do
   to an empty list, with at most 32 unique identifiers of at most 64 bytes.
   Identifiers begin with a lowercase ASCII letter and contain only lowercase
   letters, digits, periods, underscores and hyphens. Declare at least one
-  message with a unique atom name and numeric ID in 1..65535.
+  message with a unique atom name and numeric ID in 1..65535. A message can also have
+  an `:order`; see `message/2`.
 
   Incompatible message changes require a new version. All configured modules
   must belong to one family and have distinct versions; at most eight versions
@@ -48,7 +49,13 @@ defmodule NodeWire.Protocol do
 
   `:order` names the group the message is ordered within, or is `:none` if it may
   arrive in any order. Without it the message is ordered with all others that omit
-  it. `:default` and `nil` can't be used.
+  it. `:default` and `nil` can't be used. A `:key` given when sending splits a group
+  further.
+
+      message :chunk, id: 2, order: :files
+
+  Only the sender's declaration counts, so changing it doesn't need a new version. TLS
+  delivers everything in order anyway. See [Ordering](ordering.html).
   """
   defmacro message(name, opts) do
     quote do: @nw_messages(NodeWire.Protocol.declaration(unquote(name), unquote(opts)))
