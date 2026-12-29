@@ -94,7 +94,7 @@ defmodule NodeWire do
   @type phases :: [
           {:initial, phase()} | {:ready, phase()} | {:states, %{phase() => phase_policy()}}
         ]
-  @typedoc "TLS endpoint address and SSL options."
+  @typedoc "Endpoint address, and the options of `:ssl` for TLS or of `quicx` for QUIC."
   @type transport ::
           {:tls,
            [
@@ -102,6 +102,12 @@ defmodule NodeWire do
              | {:port, :inet.port_number()}
              | {:options, [:ssl.tls_option() | :gen_tcp.option() | atom()]}
            ]}
+          | {:quic,
+             [
+               {:host, String.t() | charlist() | :inet.ip_address()}
+               | {:port, :inet.port_number()}
+               | {:options, keyword()}
+             ]}
   @typedoc "Positive integer overrides for packet, concurrency and admission limits."
   @type limits :: [
           {:max_packet_bytes

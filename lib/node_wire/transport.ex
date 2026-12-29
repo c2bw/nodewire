@@ -57,6 +57,17 @@ defmodule NodeWire.Transport do
   @spec resolve!(term()) :: {module(), keyword()}
   def resolve!({:tls, opts}), do: {NodeWire.Transport.TLS, opts}
 
+  # The adapter is only compiled when quicx is available.
+  def resolve!({:quic, opts}) do
+    if Code.ensure_loaded?(NodeWire.Transport.QUIC),
+      do: {NodeWire.Transport.QUIC, opts},
+      else:
+        raise(
+          ArgumentError,
+          "the :quic transport needs {:quicx, \"~> 0.1.3\"} in your dependencies"
+        )
+  end
+
   def resolve!({module, opts}) when is_atom(module) do
     if Code.ensure_loaded?(module) and function_exported?(module, :multi_lane?, 0),
       do: {module, opts},
@@ -68,5 +79,6 @@ defmodule NodeWire.Transport do
   # The name used in snapshots and telemetry.
   @spec name(module()) :: atom()
   def name(NodeWire.Transport.TLS), do: :tls
+  def name(NodeWire.Transport.QUIC), do: :quic
   def name(module), do: module
 end
