@@ -31,6 +31,11 @@ if Code.ensure_loaded?(Quicx) do
     @piece_bytes 262_144
     # How often a write reports its progress within send_timeout
     @write_slices 10
+    # A peer that accepts less than this within send_timeout is treated like one that accepts
+    # nothing. TLS is stricter for large messages: the whole message must be sent in that time.
+    @progress_bytes 16_384
+    # How often a connection is checked for a loss that quicx didn't report
+    @check_ms 1_000
     @idle_lane_ms 1_000
     @open_retry_ms 10
 
@@ -59,9 +64,12 @@ if Code.ensure_loaded?(Quicx) do
       streams: %{},
       # Lanes that no stream could be opened for yet, with their other commands in order
       unopened: %{},
-      # nil | :closed | :failed. Once the connection is closed, quicx still returns what has
-      # arrived. After another failure, lanes may never end, so nothing more is waited for.
+      # nil | :closed | :failed. Once the peer or a timeout has closed the connection, quicx
+      # still returns what has arrived. After another failure, lanes may never end or reads be
+      # answered, so nothing more is waited for.
       lost: nil,
+      # Whether anything arrived or was delivered since the last check
+      active: false,
       # Refs of messages that couldn't be written since
       unsent: [],
       # Stream ids with a read under way, and whether we may still be given streams
@@ -69,9 +77,11 @@ if Code.ensure_loaded?(Quicx) do
       accepting: false,
       # Reply reference of each write => see write/3
       writes: %{},
-      # Bytes that quicx has accepted on all lanes
+      # Bytes that quicx has accepted on all lanes since they last counted as progress, and how
+      # often they have
       accepted: 0,
-      # When those last grew, or a DONE arrived
+      advances: 0,
+      # When that last happened, or a DONE arrived
       progressed: 0,
       # The latest frame from the control stream that the session doesn't have yet. These are
       # heartbeats, so one stands for any before it.
@@ -351,6 +361,7 @@ if Code.ensure_loaded?(Quicx) do
               conn.limits[:max_packet_bytes]
             )
       }
+      |> schedule_check()
       |> open(:default)
       |> check(Quicx.setopts(conn.quic, accept ++ [notify_close: true]))
       |> control()
@@ -384,6 +395,7 @@ if Code.ensure_loaded?(Quicx) do
     defp handle({:nodewire_quic, quic, message}, %{quic: quic} = conn) do
       case message do
         :wake -> %{conn | woken: false}
+        :check -> check_loss(conn)
         :open -> retry_open(conn)
         {:idle, number, token} -> sending(conn, Outbound.idle(conn.outbound, number, token))
       end
@@ -399,7 +411,7 @@ if Code.ensure_loaded?(Quicx) do
     defp handle({:quicx, quic, event}, %{quic: quic} = conn) do
       case event do
         {:stream, %{direction: :uni} = stream} ->
-          %{conn | streams: Map.put(conn.streams, stream.id, stream)}
+          %{conn | streams: Map.put(conn.streams, stream.id, stream), active: true}
           |> check(Quicx.setopts(quic, active_streams: :once))
           |> receiving(Inbound.opened(conn.inbound, stream.id))
 
@@ -441,7 +453,7 @@ if Code.ensure_loaded?(Quicx) do
     defp lane(conn, _, :passive), do: conn
 
     defp lane(conn, id, event) do
-      conn = %{conn | reads: MapSet.delete(conn.reads, id)}
+      conn = %{conn | reads: MapSet.delete(conn.reads, id), active: true}
 
       case event do
         {:data, data} ->
@@ -583,8 +595,8 @@ if Code.ensure_loaded?(Quicx) do
 
       case Quicx.send_async(stream, binary_part(data, 0, size), timeout: slice(conn)) do
         {:ok, reply} ->
-          # `idle` counts the attempts in a row in which no lane got anything accepted.
-          write = Map.merge(write, %{size: size, idle: idle, before: conn.accepted})
+          # `idle` counts the attempts in a row without progress on any lane.
+          write = Map.merge(write, %{size: size, idle: idle, advances: conn.advances})
           put_in(conn.writes[reply], write)
 
         {:error, _} ->
@@ -602,9 +614,9 @@ if Code.ensure_loaded?(Quicx) do
           {:error, _} -> 0
         end
 
-      conn = accepted(conn, accepted)
+      conn = accepted(conn, accepted, result == :ok)
       write = %{write | data: binary_part(data, accepted, byte_size(data) - accepted)}
-      idle = if conn.accepted == write.before, do: write.idle + 1, else: 0
+      idle = if conn.advances == write.advances, do: write.idle + 1, else: 0
 
       cond do
         write.data == "" ->
@@ -626,8 +638,14 @@ if Code.ensure_loaded?(Quicx) do
       end
     end
 
-    defp accepted(conn, 0), do: conn
-    defp accepted(conn, bytes), do: progressed(%{conn | accepted: conn.accepted + bytes})
+    # Finishing a piece is progress too, however small it was.
+    defp accepted(conn, bytes, finished) do
+      conn = %{conn | accepted: conn.accepted + bytes}
+
+      if finished or conn.accepted >= @progress_bytes,
+        do: progressed(%{conn | accepted: 0, advances: conn.advances + 1}),
+        else: conn
+    end
 
     defp unsent(conn, nil), do: conn
     defp unsent(conn, ref), do: %{conn | unsent: [ref | conn.unsent]}
@@ -635,8 +653,35 @@ if Code.ensure_loaded?(Quicx) do
     defp gone?(conn), do: Quicx.close_reason(conn.quic) != {:ok, nil}
 
     # The session is told once it has every message that can still be delivered.
-    defp lost(%{lost: :closed} = conn), do: conn
-    defp lost(conn), do: %{conn | lost: if(gone?(conn), do: :closed, else: :failed)}
+    defp lost(conn) do
+      # A local close, such as when quicx stops, cancels reads without a message.
+      lost =
+        case Quicx.close_reason(conn.quic) do
+          {:ok, reason} when reason not in [nil, :closed] -> :closed
+          _ -> :failed
+        end
+
+      # Failing heartbeats come here again and again.
+      %{conn | lost: lost, active: conn.active or conn.lost == nil}
+    end
+
+    # quicx reports no loss if it is stopped, and then no longer answers reads. What had
+    # arrived is there at once, so after a loss, a whole interval without any is the end.
+    defp check_loss(conn) do
+      conn =
+        cond do
+          conn.lost == nil -> if gone?(conn), do: lost(conn), else: conn
+          conn.demand and not conn.active -> %{conn | lost: :failed}
+          true -> conn
+        end
+
+      schedule_check(%{conn | active: false})
+    end
+
+    defp schedule_check(conn) do
+      Process.send_after(self(), message(conn, :check), @check_ms)
+      conn
+    end
 
     defp report_loss(%{lost: nil} = conn), do: conn
 
@@ -665,7 +710,9 @@ if Code.ensure_loaded?(Quicx) do
     defp deliver(%{demand: true} = conn) do
       case Inbound.pop(conn.inbound) do
         {:frame, frame, commands, inbound} ->
-          %{conn | demand: false} |> event({:frame, frame}) |> receiving({commands, inbound})
+          %{conn | demand: false, active: true}
+          |> event({:frame, frame})
+          |> receiving({commands, inbound})
 
         {:empty, inbound} ->
           %{conn | inbound: inbound}

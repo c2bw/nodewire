@@ -287,6 +287,36 @@ defmodule NodeWire.QuicLifecycleTest do
     assert_receive {:nodewire, :ready, _, nil}, 2000
   end
 
+  for {name, interval} <- [{"with", 100}, {"without", nil}] do
+    test "both sides notice that quicx has stopped, #{name} heartbeats" do
+      # A fixed port, which the new listener takes again
+      port = Server.port(server())
+      stop_supervised!(Server)
+      server([heartbeat: [receive_timeout_ms: nil]], port)
+
+      client =
+        client(port,
+          heartbeat: [send_interval_ms: unquote(interval)],
+          reconnect: [enabled: true, initial_interval_ms: 20, interval_ms: 100]
+        )
+
+      assert_receive {:nodewire, :ready, first, nil}, 2000
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        :ok = Application.stop(:quicx)
+        :ok = Application.start(:quicx)
+        assert_receive {:nodewire, :disconnected, %{id: id}, :transport_closed}, 3000
+        assert id == first.id
+        assert_receive {:nodewire, :ready, second, nil}, 3000
+        refute second.id == first.id
+      end)
+
+      eventually(fn -> Client.status(client).connection != nil end)
+      assert Client.send(client, {:job, 1}) == :ok
+      assert_receive {:got, :server, {:job, 1}}, 1000
+    end
+  end
+
   test "a quiet connection stays open" do
     quiet = [heartbeat: [send_interval_ms: nil, receive_timeout_ms: nil]]
     server = server(quiet, 0, max_idle_timeout: 500)
