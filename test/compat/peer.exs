@@ -45,6 +45,11 @@ end
 defmodule Compat.Peer do
   @fixtures Path.expand("../fixtures", __DIR__)
 
+  # Short, so that an idle connection only survives if both sides send heartbeats.
+  # The timeout is many intervals long, for slow machines.
+  @heartbeat [send_interval_ms: 200, receive_timeout_ms: 3_000]
+  @idle_ms 4_500
+
   def run(["server", port_file]) do
     {:ok, server} =
       NodeWire.Server.start_link(
@@ -61,6 +66,7 @@ defmodule Compat.Peer do
     # The first connection is closed by the client, the second by the server.
     session(fn ->
       exchange(server, 1, 16)
+      Process.sleep(@idle_ms)
       # A few MB in each direction.
       exchange(server, 2, 4_000_000)
       :ok = command(server, %{"close" => true})
@@ -164,6 +170,7 @@ defmodule Compat.Peer do
     [
       protocols: [Compat.Wire],
       handler: Compat.Handler,
+      heartbeat: @heartbeat,
       handler_args: %{test: self(), token: token},
       phases: [
         initial: :ready,
@@ -178,6 +185,10 @@ defmodule Compat.Peer do
 end
 
 Logger.configure(level: :warning)
+# run.sh says which side should be this checkout.
+if System.get_env("NW_COMPAT_NEW") && not Compat.Handler.new?(),
+  do: raise("the new side has no NodeWire.Transport")
+
 [role | _] = args = System.argv()
 Compat.Peer.run(args)
 version = Application.spec(:node_wire, :vsn)
