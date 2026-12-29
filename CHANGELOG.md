@@ -59,7 +59,8 @@ TLS endpoints work with 0.1.x in both directions.
   log, which could contain payloads.
 - A heartbeat that arrived while a handler was busy now counts before the timeout does.
   Previously the connection could close with `:heartbeat_timeout` although heartbeats
-  were arriving in time.
+  were arriving in time. On TLS, a heartbeat behind messages that haven't been read yet
+  still doesn't count.
 
 ## 0.1.3
 

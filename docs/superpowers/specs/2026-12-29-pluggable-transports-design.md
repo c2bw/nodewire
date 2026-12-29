@@ -130,9 +130,9 @@ receiver would close the connection.
 
 ### Heartbeats
 
-A receive timeout ends the connection only after everything already received had a chance
-to be handled. When the timer fires, the session goes through its mailbox twice more, and
-a heartbeat found there resets it. Otherwise heartbeats that arrived during a long
+Before a receive timeout ends the connection, a heartbeat that is already in the mailbox,
+or held by the adapter, is counted. When the timer fires, the session goes through its
+mailbox twice more, and a heartbeat found on the way resets it. Otherwise heartbeats that arrived during a long
 callback would count for nothing. This holds on both transports.
 
 On TLS, heartbeats still wait behind messages, as in 0.1.3. A handler whose backlog
