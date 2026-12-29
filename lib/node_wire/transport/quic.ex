@@ -38,7 +38,6 @@ if Code.ensure_loaded?(Quicx) do
       # The rest is unset while the connection is pending.
       :role,
       :limits,
-      :max_lanes,
       :send_timeout,
       # The control stream, opened or accepted when first used
       :control,
@@ -153,7 +152,6 @@ if Code.ensure_loaded?(Quicx) do
         quic: quic,
         role: c.role,
         limits: c.limits,
-        max_lanes: c.limits[:max_lanes] || 16,
         send_timeout: c.send_timeout
       }
 
@@ -194,7 +192,7 @@ if Code.ensure_loaded?(Quicx) do
     end
 
     defp open_control(%{preface: :unsent} = conn, deadline) do
-      preface = Record.encode(:preface, conn.max_lanes)
+      preface = Record.encode(:preface, conn.limits[:max_lanes])
 
       with :ok <- Quicx.set_priority(conn.control, @control_priority),
            :ok <- Quicx.send(conn.control, preface, remaining(deadline)) do
@@ -330,8 +328,8 @@ if Code.ensure_loaded?(Quicx) do
         | outbound: Outbound.new(conn.peer_lanes),
           inbound:
             Inbound.new(
-              conn.max_lanes,
-              conn.limits[:max_receive_bytes] || 67_108_864,
+              conn.limits[:max_lanes],
+              conn.limits[:max_receive_bytes],
               conn.limits[:max_packet_bytes]
             )
       }

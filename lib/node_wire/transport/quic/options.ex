@@ -41,7 +41,7 @@ defmodule NodeWire.Transport.QUIC.Options do
 
     check_tls_style!(opts, c.role)
 
-    max_lanes = c.limits[:max_lanes] || 16
+    max_lanes = c.limits[:max_lanes]
 
     if max_lanes > @max_lanes,
       do: raise(ArgumentError, "QUIC allows at most #{@max_lanes} :max_lanes")

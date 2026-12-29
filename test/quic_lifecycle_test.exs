@@ -148,6 +148,28 @@ defmodule NodeWire.QuicLifecycleTest do
     assert Client.status(client).reason == :normal
   end
 
+  test "a handler that sends more than a lane may hold waits for it" do
+    limits = [max_lanes: 2, max_lane_pending_messages: 5]
+    {_, port} = TestUdpProxy.start(Server.port(server(limits: limits)), delay_ms: 5)
+    client(port, limits: limits)
+    assert_receive {:nodewire, :ready, conn, nil}, 2000
+
+    # More keys than lanes, so sends also wait for each other's lanes.
+    sends =
+      for n <- 1..300, do: {:send, {:chunk, {rem(div(n, 10), 3), n}}, key: rem(div(n, 10), 3)}
+
+    :ok = Connection.notify(conn, {:actions, sends})
+
+    got =
+      for _ <- 1..300 do
+        assert_receive {:got, :client, {:chunk, chunk}}, 5000
+        chunk
+      end
+
+    for {_, chunks} <- Enum.group_by(got, &elem(&1, 0)), do: assert(chunks == Enum.sort(chunks))
+    refute_received {:nodewire, :disconnected, _, _}
+  end
+
   test "a graceful close is bounded" do
     server = server()
     {proxy, port} = TestUdpProxy.start(Server.port(server))
