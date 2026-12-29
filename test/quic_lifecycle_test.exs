@@ -428,8 +428,8 @@ defmodule NodeWire.QuicLifecycleTest do
       ExUnit.CaptureLog.capture_log(fn ->
         :ok = Application.stop(:quicx)
         :ok = Application.start(:quicx)
-        assert_receive {:nodewire, :disconnected, %{id: id}, :transport_closed}, 3000
-        assert id == first.id
+        # The server restarts, so it may not report the end of its own connection.
+        assert_receive {:handled_disconnect, :client, :transport_closed}, 3000
         assert_receive {:nodewire, :ready, second, nil}, 3000
         refute second.id == first.id
       end)

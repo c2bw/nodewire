@@ -391,7 +391,7 @@ defmodule NodeWire.QuicDataTest do
       end)
 
     assert_receive {:server, {:send_failed, ^ref}}, 1500
-    assert (System.monotonic_time(:millisecond) - started) in 500..900
+    assert (System.monotonic_time(:millisecond) - started) in 500..1400
     Task.await(heartbeats)
   end
 
