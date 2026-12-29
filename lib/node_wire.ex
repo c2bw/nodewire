@@ -24,8 +24,9 @@ defmodule NodeWire do
       `:cacertfile`. Clients verify the server's certificate and hostname by default;
       `verify: :verify_none` on TLS, or `verify: :none` on QUIC, disables server
       authentication. QUIC needs the optional `quicx` dependency, and raises without
-      it. A server can use both, with a list: `[tls: options, quic: options]`.
-      See [Choosing a transport](transports.html).
+      it. With a list, `[quic: options, tls: options]`, a server uses both, and
+      a client [falls back](transports.html#falling-back) to the next if it can't reach the
+      server. See [Choosing a transport](transports.html).
 
   Optional settings:
 
@@ -47,7 +48,7 @@ defmodule NodeWire do
       [Sending messages](sending-messages.html). On QUIC, how long the connection may go
       without progress on any message; see
       [Choosing a transport](transports.html#timeouts).
-    * `:tcp_user_timeout_ms` — client, TLS on Linux only; raises with QUIC. How
+    * `:tcp_user_timeout_ms` — client, TLS on Linux only; raises with only QUIC. How
       long sent data may go unacknowledged before the connection closes. Defaults to
       30,000, or `:send_timeout_ms` if larger. `nil` leaves it to the operating system. See
       [Connection lifecycle](connection-lifecycle.html#detecting-a-lost-server).

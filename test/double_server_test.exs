@@ -133,7 +133,7 @@ defmodule NodeWire.DoubleServerTest do
 
   test "defaults follow each transport" do
     opts = TestTLS.server_opts(self(), transport: transports())
-    assert [tls, quic] = NodeWire.Config.build_server(opts)
+    assert [tls, quic] = NodeWire.Config.build_all(opts, :server)
     assert {tls.send_timeout, quic.send_timeout} == {5000, 15_000}
     assert quic.limits[:max_pending_messages] == 4 * tls.limits[:max_pending_messages]
   end
@@ -254,10 +254,6 @@ defmodule NodeWire.DoubleServerTest do
     assert_raise ArgumentError, ~r/at least one/, fn -> build.([]) end
     assert_raise ArgumentError, ~r/only once/, fn -> build.([tls, quic, tls]) end
     assert_raise ArgumentError, ~r/unknown transport/, fn -> build.([tls, {:udp, []}]) end
-
-    assert_raise ArgumentError, ~r/client uses one transport/, fn ->
-      Client.child_spec(TestTLS.client_opts(self(), 1, transport: [tls, quic]))
-    end
   end
 
   defp serving?(server, transport) do

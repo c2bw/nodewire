@@ -17,8 +17,8 @@ it, including heartbeats. QUIC, which runs over UDP, can send several messages s
 side, and a lost packet only delays the ones it belongs to. For this to help, you must
 [say which messages needn't wait](ordering.md). Heartbeats never do.
 
-One server can [accept both](#using-both). Each client uses one, and doesn't fall back to
-the other.
+One server can [accept both](#using-both), and a client can [fall back](#falling-back) to
+the other if the server can't be reached.
 
 ## Configuration
 
@@ -67,7 +67,7 @@ QUIC has TLS 1.3 built in, so it uses the same certificates and is as secure.
 
 If nothing answers, for example because UDP is blocked, the client reports
 `:connect_failed` after `tls_handshake_timeout_ms` (5 seconds by default) and tries
-again later.
+again later, unless it can [fall back to TLS](#falling-back).
 
 ## Options that differ
 
@@ -256,6 +256,38 @@ Both can have the same port number, because TCP and UDP ports are separate.
   both must work.
 - **When the server stops**, they stop one after the other, so with agents that don't
   respond this can take 1.5 seconds for each.
+
+## Falling back
+
+Some networks block UDP. To let an agent use QUIC where it can and TLS where it can't, give
+the client a list as well:
+
+```elixir
+{NodeWire.Client,
+ transport: [
+   quic: [host: "agents.example.com", port: 5000, options: [cacertfile: "ca.pem"]],
+   tls: [host: "agents.example.com", port: 5000, options: [cacertfile: "ca.pem"]]
+ ],
+ # ...
+}
+```
+
+The client tries them in this order, and goes to the next at once if the server can't be
+reached. When all have failed, it waits as usual before it
+[tries again](connection-lifecycle.md#reconnecting), starting with the first.
+
+- **Only an unreachable server** causes this. After a refused certificate or login, or a
+  connection that is lost later, the next attempt starts with the first transport.
+- **Blocked networks cost time** on every new connection, because nothing says that UDP is
+  blocked: up to `tls_handshake_timeout_ms`, which applies to each transport. Lower it if 5
+  seconds is too long, but leave enough for slow links.
+- **An agent on TLS stays there** until its connection ends. `NodeWire.Client.reconnect/1`
+  makes it try QUIC again.
+- **Someone who can block UDP** can make agents use TLS. That is as secure if its options
+  are, so don't turn off verification for one of them.
+
+`conn.transport` shows which one is in use, and the `:transport_fallback`
+[event](telemetry.md#lifecycle-events) is emitted each time.
 
 ## Other differences
 

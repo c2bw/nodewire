@@ -57,14 +57,25 @@ defmodule NodeWire.Config do
   ]
 
   # One for each transport, because some defaults depend on it.
-  def build_server(opts) do
+  def build_all(opts, role) do
     transports = opts |> Keyword.fetch!(:transport) |> List.wrap()
-    if transports == [], do: raise(ArgumentError, "a server needs at least one transport")
-    configs = for t <- transports, do: build(Keyword.put(opts, :transport, t), :server)
+    if transports == [], do: raise(ArgumentError, "a #{role} needs at least one transport")
+
+    configs =
+      for transport <- transports do
+        # With both, this is meant for TLS. QUIC alone refuses it.
+        opts =
+          if length(transports) > 1 and match?({:quic, _}, transport),
+            do: Keyword.delete(opts, :tcp_user_timeout_ms),
+            else: opts
+
+        opts |> Keyword.put(:transport, transport) |> build(role)
+      end
+
     modules = Enum.map(configs, & &1.transport_module)
 
     if Enum.uniq(modules) != modules,
-      do: raise(ArgumentError, "a server can use each transport only once")
+      do: raise(ArgumentError, "a #{role} can use each transport only once")
 
     configs
   end

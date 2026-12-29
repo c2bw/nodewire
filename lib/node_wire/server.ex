@@ -5,7 +5,7 @@ defmodule NodeWire.Server do
   @doc "Builds a supervisor child spec, validating the endpoint options. See `NodeWire`."
   @spec child_spec(NodeWire.options()) :: Supervisor.child_spec()
   def child_spec(opts) do
-    configs = NodeWire.Config.build_server(opts)
+    configs = NodeWire.Config.build_all(opts, :server)
 
     %{
       id: Keyword.get(opts, :name, __MODULE__),
@@ -28,7 +28,7 @@ defmodule NodeWire.Server do
   def start_link([%NodeWire.Config{} = c | _] = configs),
     do: Supervisor.start_link(__MODULE__, configs, Keyword.take(c.opts, [:name]))
 
-  def start_link(opts), do: start_link(NodeWire.Config.build_server(opts))
+  def start_link(opts), do: start_link(NodeWire.Config.build_all(opts, :server))
 
   @doc false
   def init([c | _] = configs) do
