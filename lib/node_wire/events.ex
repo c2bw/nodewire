@@ -25,19 +25,23 @@ defmodule NodeWire.Events do
     try do
       fun.()
     after
-      {:message_queue_len, depth} = Process.info(self(), :message_queue_len)
-
-      emit(
-        event,
-        conn,
-        nil,
-        Map.merge(Map.take(metadata, [:bytes]), %{
-          duration: System.monotonic_time() - started,
-          queue_depth: depth
-        }),
-        Map.drop(metadata, [:bytes])
-      )
+      finished(event, conn, metadata, started)
     end
+  end
+
+  def finished(event, conn, metadata, started) do
+    {:message_queue_len, depth} = Process.info(self(), :message_queue_len)
+
+    emit(
+      event,
+      conn,
+      nil,
+      Map.merge(Map.take(metadata, [:bytes]), %{
+        duration: System.monotonic_time() - started,
+        queue_depth: depth
+      }),
+      Map.drop(metadata, [:bytes])
+    )
   end
 
   def reason(%NodeWire.Error{} = error) do

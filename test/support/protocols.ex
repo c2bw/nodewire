@@ -79,3 +79,11 @@ defmodule NodeWire.TestProtocolV2 do
   message(:result, id: 5)
   message(:resource_sample, id: 6)
 end
+
+defmodule NodeWire.OrderedProtocol do
+  use NodeWire.Protocol, id: "nodewire.ordered", version: 1, codec: :erlang_term
+
+  message(:job, id: 1)
+  message(:chunk, id: 2, order: :files)
+  message(:metric, id: 3, order: :none)
+end

@@ -39,7 +39,7 @@ defmodule NodeWire.Handler do
   @typedoc "Ordered sends, phase transitions and a terminal close."
   @type action ::
           {:send, NodeWire.message()}
-          | {:send, NodeWire.message(), [{:tag, term()}]}
+          | {:send, NodeWire.message(), [{:tag, term()} | {:key, term()}]}
           | {:phase, NodeWire.phase()}
           | {:close, atom()}
   @type hook_result :: {:noreply, state()} | {:stop, term(), state()}
