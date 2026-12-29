@@ -18,7 +18,8 @@ defmodule NodeWire.Protocol do
   to an empty list, with at most 32 unique identifiers of at most 64 bytes.
   Identifiers begin with a lowercase ASCII letter and contain only lowercase
   letters, digits, periods, underscores and hyphens. Declare at least one
-  message with a unique atom name and numeric ID in 1..65535.
+  message with a unique atom name and numeric ID in 1..65535. A message can also have
+  an `:order`; see `message/2`.
 
   Incompatible message changes require a new version. All configured modules
   must belong to one family and have distinct versions; at most eight versions
@@ -27,9 +28,10 @@ defmodule NodeWire.Protocol do
   ## Generated functions
 
   Each protocol module has `protocol_id/0`, `version/0`, `codec/0`, `codec_name/0`,
-  `capabilities/0`, `message_types/0`, `encode/1` and `decode/1`. The last two work
-  on one frame without its length prefix, and return `{:error, :invalid_payload}`
-  for invalid input. They do not check phases, size limits or handler validation.
+  `capabilities/0`, `message_types/0`, `message_order/0`, `encode/1` and `decode/1`. The last
+  two work on one frame without its length prefix, and return
+  `{:error, :invalid_payload}` for invalid input. They do not check phases, size
+  limits or handler validation.
   """
   @type codec :: :json | :erlang_term
   @doc false
@@ -42,9 +44,39 @@ defmodule NodeWire.Protocol do
     end
   end
 
-  @doc "Declares an application message atom with a unique `:id` in 1..65535."
+  @doc """
+  Declares an application message atom with a unique `:id` in 1..65535.
+
+  `:order` names the group the message is ordered within, or is `:none` if it may
+  arrive in any order. Without it the message is ordered with all others that omit
+  it. `:default` and `nil` can't be used. A `:key` given when sending splits a group
+  further.
+
+      message :chunk, id: 2, order: :files
+
+  Only the sender's declaration counts, so changing it doesn't need a new version. TLS
+  delivers everything in order anyway. See [Ordering](ordering.html).
+  """
   defmacro message(name, opts) do
-    quote do: @nw_messages({unquote(name), Keyword.fetch!(unquote(opts), :id)})
+    quote do: @nw_messages(NodeWire.Protocol.declaration(unquote(name), unquote(opts)))
+  end
+
+  @doc false
+  def declaration(name, opts),
+    do: {name, Keyword.fetch!(opts, :id), Keyword.fetch(opts, :order)}
+
+  # The sender's ordered queue for a message. An unknown name is rejected elsewhere.
+  @doc false
+  @spec lane(module(), atom(), keyword()) ::
+          {:ok, NodeWire.Transport.lane()} | {:error, :key_not_supported}
+  def lane(module, name, opts) do
+    case {Map.fetch(module.message_order(), name), Keyword.get(opts, :key)} do
+      {:error, _} -> {:ok, :default}
+      {{:ok, order}, nil} when order in [:default, :none] -> {:ok, order}
+      {{:ok, order}, _} when order in [:default, :none] -> {:error, :key_not_supported}
+      {{:ok, group}, nil} -> {:ok, {group, :unkeyed}}
+      {{:ok, group}, key} -> {:ok, {group, {:key, key}}}
+    end
   end
 
   @doc false
@@ -68,10 +100,20 @@ defmodule NodeWire.Protocol do
 
     unless identifier?(id, 128) and version in 1..65535 and codec in [:erlang_term, :json] and
              capabilities?(caps) and messages != [] and
-             Enum.all?(messages, fn {n, i} -> is_atom(n) and i in 1..65535 end) and
+             Enum.all?(messages, fn {n, i, o} ->
+               is_atom(n) and i in 1..65535 and order?(o)
+             end) and
              length(Enum.uniq_by(messages, &elem(&1, 0))) == length(messages) and
              length(Enum.uniq_by(messages, &elem(&1, 1))) == length(messages),
            do: raise(ArgumentError, "invalid NodeWire protocol declaration")
+
+    types = Map.new(messages, fn {n, i, _} -> {n, i} end)
+
+    orders =
+      Map.new(messages, fn
+        {n, _, {:ok, order}} -> {n, order}
+        {n, _, :error} -> {n, :default}
+      end)
 
     quote do
       @doc "Returns the protocol family identifier."
@@ -91,7 +133,10 @@ defmodule NodeWire.Protocol do
       def capabilities, do: unquote(Enum.sort(caps))
       @doc "Returns the map of declared message names to numeric IDs."
       @spec message_types() :: %{atom() => pos_integer()}
-      def message_types, do: unquote(Macro.escape(Map.new(messages)))
+      def message_types, do: unquote(Macro.escape(types))
+      @doc "Returns the map of declared message names to their order."
+      @spec message_order() :: %{atom() => :default | :none | atom()}
+      def message_order, do: unquote(Macro.escape(orders))
       @doc "Encodes an inner application frame without session or handler validation."
       @spec encode(NodeWire.message()) :: {:ok, binary()} | {:error, :invalid_payload}
       def encode(message), do: NodeWire.Protocol.encode(__MODULE__, message)
@@ -100,6 +145,9 @@ defmodule NodeWire.Protocol do
       def decode(frame), do: NodeWire.Protocol.decode(__MODULE__, frame)
     end
   end
+
+  defp order?(:error), do: true
+  defp order?({:ok, order}), do: is_atom(order) and order not in [nil, :default]
 
   @doc false
   def encode(module, {name, payload}) do

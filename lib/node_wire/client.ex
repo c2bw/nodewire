@@ -15,6 +15,8 @@ defmodule NodeWire.Client do
   Connecting, authentication and readiness are asynchronous. Invalid
   configuration raises; observe `status/1` for subsequent connection failures.
   Handler state is initialized afresh on every connection attempt.
+
+  On QUIC, messages sent just before the client is stopped may be lost.
   """
   @spec start_link(NodeWire.options()) :: GenServer.on_start()
   def start_link(%NodeWire.Config{} = c),
@@ -25,9 +27,9 @@ defmodule NodeWire.Client do
   @doc """
   Sends through the current connection; returns `:not_connected` if unavailable.
 
-  Accepts `:timeout_ms` (default 5,000) and `:on_sent` tracking tags, as in
-  `NodeWire.Server.send/4`. Messages are never automatically replayed after
-  reconnect. See `NodeWire` for local-write success and unknown outcomes.
+  Accepts `:timeout_ms` (default 5,000), `:on_sent` tracking tags and an ordering
+  `:key`, as in `NodeWire.Server.send/4`. Messages are never automatically replayed
+  after reconnect. See `NodeWire` for local-write success and unknown outcomes.
   Return send actions from handlers instead of synchronously sending to yourself.
   """
   @spec send(GenServer.server(), NodeWire.message(), NodeWire.send_options()) ::
@@ -60,13 +62,15 @@ defmodule NodeWire.Client do
   @doc """
   Kills the current session and disables retries until `reconnect/1` is called.
 
-  This does not perform a graceful CLOSE exchange. Exits if the client is unavailable.
+  This does not perform a graceful CLOSE exchange. On QUIC, messages sent just before may
+  be lost. Exits if the client is unavailable.
   """
   @spec disconnect(GenServer.server()) :: :ok
   def disconnect(client), do: GenServer.call(client, :disconnect)
 
   @doc """
-  Kills any existing session and starts a fresh asynchronous connection attempt.
+  Kills any existing session and starts a fresh asynchronous connection attempt. On QUIC,
+  messages sent just before may be lost.
 
   Re-enables attempts after `disconnect/1` or a permanent failure, and restarts the
   retry delay from its shortest. The configured
@@ -150,7 +154,7 @@ defmodule NodeWire.Client do
 
   def handle_info({:DOWN, _, :process, pid, _}, %{pid: pid} = s) do
     Process.cancel_timer(s.timer)
-    conn = s.conn || %NodeWire.Conn{role: :client, endpoint: NodeWire.Config.endpoint(s.c)}
+    conn = s.conn || NodeWire.Config.conn(s.c)
     s = %{s | pid: nil, conn: nil, reason: s.reason || :transport_closed}
 
     if s.enabled and s.c.reconnect[:enabled] and retry?(s.reason, s.c) do

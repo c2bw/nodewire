@@ -6,13 +6,13 @@ defmodule NodeWire.ClientDeadlineTest do
     test = self()
     handler = make_ref()
 
-    # Holds the client session in its handshake, just after it reports TLS success.
-    :telemetry.attach(
+    # Holds the client session just before and just after it reports TLS success.
+    :telemetry.attach_many(
       handler,
-      [:node_wire, :handshake_started],
-      fn _, _, %{role: role}, _ ->
+      [[:node_wire, :tls_connected], [:node_wire, :handshake_started]],
+      fn [_, event], _, %{role: role}, _ ->
         if role == :client do
-          send(test, {:handshaking, self()})
+          send(test, {event, self()})
           receive do: (:continue -> :ok)
         end
       end,
@@ -22,17 +22,16 @@ defmodule NodeWire.ClientDeadlineTest do
     on_exit(fn -> :telemetry.detach(handler) end)
 
     server = start_supervised!({Server, TestTLS.server_opts(self())})
+    client = start_supervised!({Client, TestTLS.client_opts(self(), Server.port(server))})
 
-    client =
-      start_supervised!(
-        {Client, TestTLS.client_opts(self(), Server.port(server), tls_handshake_timeout_ms: 500)}
-      )
-
-    # Pause the client so the deadline expires before it handles :tls_connected.
-    :sys.suspend(client)
-    assert_receive {:handshaking, session}, 2000
+    assert_receive {:tls_connected, session}, 2000
     monitor = Process.monitor(session)
-    Process.sleep(600)
+    :sys.suspend(client)
+    send(session, :continue)
+    assert_receive {:handshake_started, ^session}, 2000
+
+    # As if the timer had fired now.
+    send(client, {:deadline, :sys.get_state(client).deadline})
 
     assert {:messages, [{:tls_connected, ^session}, {:deadline, _}]} =
              Process.info(client, :messages)

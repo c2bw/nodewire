@@ -15,7 +15,7 @@ defmodule NodeWire.Server do
   end
 
   @doc """
-  Starts a linked TLS server supervisor. Accepts the endpoint options in `NodeWire`.
+  Starts a linked server supervisor. Accepts the endpoint options in `NodeWire`.
 
   Returns once the listener starts; peer authentication and readiness happen
   later. Invalid configuration raises. Listener startup failures return errors.
@@ -63,7 +63,11 @@ defmodule NodeWire.Server do
     :exit, _ -> :error
   end
 
-  @doc "Returns the bound TCP port, useful with port 0. Exits if the listener is unavailable."
+  @doc """
+  Returns the bound port, TCP for TLS or UDP for QUIC; useful with port 0.
+
+  Exits if the listener is unavailable.
+  """
   @spec port(Supervisor.supervisor()) :: :inet.port_number()
   def port(server), do: GenServer.call(child(server, NodeWire.Server.Listener), :port)
 
@@ -72,6 +76,8 @@ defmodule NodeWire.Server do
 
   Options: `:timeout_ms` (default 5,000) and `:on_sent` (an arbitrary tracking
   tag). A tag invokes `c:NodeWire.Handler.handle_sent/3` after the local write.
+  `:key` (any term) [orders](ordering.html) the message with others that have the same
+  key, and is refused unless its protocol names a group for it.
   Returns `{:error, :not_connected}` when the identity cannot be resolved.
   Phase and validation checks run before writing. See `NodeWire` for delivery,
   admission and unknown-outcome semantics. Do not call synchronously from the

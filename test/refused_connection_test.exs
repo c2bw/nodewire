@@ -32,6 +32,14 @@ defmodule NodeWire.RefusedConnectionTest do
     assert metadata.server == NodeWire.RefusingServer
   end
 
+  test "a failed TLS handshake is reported before a peer that stays open is closed" do
+    server = server([])
+    {:ok, socket} = :gen_tcp.connect(~c"localhost", Server.port(server), active: false)
+    :gen_tcp.send(socket, "GET / HTTP/1.1\r\n\r\n")
+    assert_receive {:refused, %{reason: :tls_handshake_failed}}, 1000
+    :gen_tcp.close(socket)
+  end
+
   test "running out of handshake slots is reported" do
     server = server(limits: [max_handshakes: 1])
     {:ok, _idle} = connect(server)

@@ -11,7 +11,8 @@ any time.
 
 You write the messages and what to do with them. NodeWire takes care of:
 
-- **Security:** every connection uses TLS, and your server decides who gets in.
+- **Security:** every connection is encrypted, over TLS or QUIC, and your server
+  decides who gets in.
 - **Staying connected:** heartbeats notice lost agents, and agents reconnect on
   their own.
 - **Compatibility:** both sides agree on a protocol version, so you can upgrade them
@@ -67,16 +68,20 @@ NodeWire needs Elixir 1.18+ and Erlang/OTP 27+. Add it to `mix.exs`:
 ```elixir
 def deps do
   [
-    {:node_wire, "~> 0.1.3"}
+    {:node_wire, "~> 0.2.0"}
   ]
 end
 ```
+
+That is all TLS needs. [QUIC](guides/transports.md), which can keep large transfers from
+holding up other messages, also needs `{:quicx, "~> 0.1.3"}`.
 
 ## Good to know
 
 - `send` returning `:ok` means the message left your code, not that the other side
   received it. NodeWire never resends messages.
-- Each agent has one connection, and its messages arrive in order.
+- Each agent has one connection, and its messages arrive in order unless you
+  [say otherwise](guides/ordering.md).
 - Both sides must run Elixir, unless you write your own peer for the
   [wire format](guides/protocols.md#wire-format).
 
@@ -86,7 +91,9 @@ end
 - [Protocols and validation](guides/protocols.md): messages, versions and codecs
 - [Handlers and phases](guides/handlers-and-phases.md): callbacks and connection setup
 - [Sending messages](guides/sending-messages.md): results, errors and size limits
+- [Ordering](guides/ordering.md): letting messages overtake each other
 - [Connection lifecycle](guides/connection-lifecycle.md): reconnects and heartbeats
+- [Choosing a transport](guides/transports.md): TLS or QUIC
 - [TLS](guides/tls.md): certificates and authentication
 - [Telemetry](guides/telemetry.md): events and measurements
 - [All options](https://hexdocs.pm/node_wire/NodeWire.html) and their defaults

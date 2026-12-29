@@ -23,6 +23,8 @@ defmodule NodeWire.Handler do
       {:noreply, state, [{:send, {:ready, %{}}}, {:phase, :ready}]}
 
   `{:send, message, tag: tag}` invokes `handle_sent/3` after the local write.
+  `{:send, message, key: key}` [orders](ordering.html) a message with others that have
+  the same key, if its protocol names a group for it. Both can be given.
   `{:phase, phase}` must be listed in the current phase's `next`. `{:close, reason}`
   must be the last action. The list is checked before any action runs, but messages
   already written cannot be taken back if a later action fails.
@@ -39,7 +41,7 @@ defmodule NodeWire.Handler do
   @typedoc "Ordered sends, phase transitions and a terminal close."
   @type action ::
           {:send, NodeWire.message()}
-          | {:send, NodeWire.message(), [{:tag, term()}]}
+          | {:send, NodeWire.message(), [{:tag, term()} | {:key, term()}]}
           | {:phase, NodeWire.phase()}
           | {:close, atom()}
   @type hook_result :: {:noreply, state()} | {:stop, term(), state()}
@@ -69,7 +71,12 @@ defmodule NodeWire.Handler do
   @callback authenticate(credentials(), NodeWire.Conn.t(), state()) ::
               {:ok, String.t(), state()} | {:error, term(), state()}
 
-  @doc "Runs after ACCEPT, before active application reads; return actions to begin initialization."
+  @doc """
+  Runs after ACCEPT, before active application reads; return actions to begin initialization.
+
+  On servers, this callback and its sends must finish within the handshake timeout, or the
+  connection is killed without `handle_disconnect/3`.
+  """
   @callback handle_negotiated(NodeWire.Conn.t(), state()) :: result()
 
   @doc """
@@ -90,9 +97,10 @@ defmodule NodeWire.Handler do
   @callback handle_info(term(), NodeWire.Conn.t(), state()) :: result()
 
   @doc """
-  Commits a tracking tag after a local SSL write, before the next frame or send response.
+  Commits a tracking tag after its message is written locally, before `send` returns.
 
-  Defaults to keeping state. Return no actions. A stop, exception or invalid
+  Later messages may already have been sent, and later actions run. Defaults to
+  keeping state. Return no actions. A stop, exception or invalid
   result closes the connection and makes the send outcome unknown: bytes may
   already have reached the peer. This is not a remote acknowledgment.
   """

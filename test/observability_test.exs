@@ -15,6 +15,7 @@ end
 
 defmodule NodeWire.ObservabilityTest do
   use ExUnit.Case
+  @moduletag :shared
   alias NodeWire.{Client, Connection, Server, TestTLS}
 
   setup do
@@ -201,6 +202,37 @@ defmodule NodeWire.ObservabilityTest do
     assert_receive {:phase_changed, :server, :draining}
     refute_receive {:phase_changed, :server, _}, 50
   end
+
+  test "telemetry and snapshots name the transport" do
+    test = self()
+    id = {__MODULE__, make_ref()}
+
+    :telemetry.attach_many(
+      id,
+      [[:node_wire, :ready], [:node_wire, :connection_refused]],
+      fn [_, event], _, metadata, _ -> send(test, {event, metadata}) end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(id) end)
+
+    {server, _, _, client_conn} = pair()
+    name = TestTLS.name()
+    assert {:ok, %{transport: ^name}} = Server.connection(server, "node-01")
+    assert client_conn.transport == name
+    assert_receive {:ready, %{role: :server, transport: ^name}}, 1000
+
+    refused_handshake(name, Server.port(server))
+    assert_receive {:connection_refused, %{transport: ^name}}, 1000
+  end
+
+  defp refused_handshake(:tls, port) do
+    {:ok, socket} = :gen_tcp.connect(~c"localhost", port, [])
+    :gen_tcp.send(socket, "GET / HTTP/1.1\r\n\r\n")
+  end
+
+  defp refused_handshake(:quic, port),
+    do: {:error, _} = Quicx.connect("localhost", port, verify: :none, alpn: ["other"])
 
   test "telemetry includes message bytes, callback and write durations without payloads" do
     {server, _, conn, _} = pair()

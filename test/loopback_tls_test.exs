@@ -1,5 +1,6 @@
 defmodule NodeWire.LoopbackTLSTest do
   use ExUnit.Case
+  @moduletag :shared
   alias NodeWire.{Client, Connection, Server, TestTLS}
 
   defp pair(server_extra \\ [], client_extra \\ []) do
@@ -106,19 +107,11 @@ defmodule NodeWire.LoopbackTLSTest do
   test "explicit verify_none connects and exchanges messages without a CA file" do
     server = start_supervised!({Server, TestTLS.server_opts(self())})
 
-    client =
-      start_supervised!(
-        {Client,
-         TestTLS.client_opts(self(), Server.port(server),
-           transport:
-             {:tls,
-              [
-                host: "localhost",
-                port: Server.port(server),
-                options: [verify: :verify_none]
-              ]}
-         )}
-      )
+    port = Server.port(server)
+    verify = if TestTLS.name() == :tls, do: :verify_none, else: :none
+    {name, transport} = TestTLS.transport(:client, port)
+    transport = {name, Keyword.put(transport, :options, verify: verify)}
+    client = start_supervised!({Client, TestTLS.client_opts(self(), port, transport: transport)})
 
     assert_receive {:bundle, _client_conn}, 2000
     assert_receive {:nodewire, :ready, _server_conn, nil}, 2000
@@ -128,6 +121,7 @@ defmodule NodeWire.LoopbackTLSTest do
     assert_receive {:result, %{"job" => 42}, [], _}, 1000
   end
 
+  @tag :tls_only
   test "client verification defaults to verify_peer and accepts a trusted server" do
     server = start_supervised!({Server, TestTLS.server_opts(self())})
     tls = Keyword.delete(TestTLS.client_options(), :verify)
@@ -138,13 +132,14 @@ defmodule NodeWire.LoopbackTLSTest do
       )
 
     config = NodeWire.Config.build(options, :client)
-    assert NodeWire.Config.socket_options(config, :handshake)[:verify] == :verify_peer
+    assert NodeWire.Transport.TLS.socket_options(config, :handshake)[:verify] == :verify_peer
 
     client = start_supervised!({Client, options})
     assert_receive {:nodewire, :ready, _server_conn, nil}, 2000
     assert Client.status(client).connection != nil
   end
 
+  @tag :tls_only
   test "invalid TLS verification modes fail at startup" do
     for verify <- [nil, false, :invalid] do
       assert_raise ArgumentError, "client TLS verify must be :verify_peer or :verify_none", fn ->

@@ -16,6 +16,7 @@ end
 
 defmodule NodeWire.RecoveryTest do
   use ExUnit.Case
+  @moduletag :shared
   alias NodeWire.{Client, Server, TestTLS}
 
   test "successful recovery clears the previous failure and unexpected owner death retries" do

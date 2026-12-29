@@ -97,6 +97,16 @@ defmodule NodeWire.ContractsTest do
     end
   end
 
+  test "order: :default and non-atoms fail to compile" do
+    for order <- [":default", "nil", "\"files\""] do
+      assert_raise ArgumentError, "invalid NodeWire protocol declaration", fn ->
+        Code.compile_string(
+          "defmodule Invalid#{System.unique_integer([:positive])} do\n use NodeWire.Protocol, id: \"valid\", version: 1, codec: :json\n message :a, id: 1, order: #{order}\nend"
+        )
+      end
+    end
+  end
+
   test "error and supervised configuration inspection omit credential data" do
     token = "sensitive_bearer_for_inspection_test"
     error = %NodeWire.Error{stage: :authentication, code: %{token: token}}

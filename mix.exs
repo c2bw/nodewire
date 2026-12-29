@@ -1,7 +1,7 @@
 defmodule NodeWire.MixProject do
   use Mix.Project
 
-  @version "0.1.3"
+  @version "0.2.0"
   @url "https://github.com/c2bw/nodewire"
 
   def project,
@@ -15,7 +15,7 @@ defmodule NodeWire.MixProject do
       deps: deps(),
       package: package(),
       docs: docs(),
-      description: "A library for native agent/server communication over TLS",
+      description: "A library for native agent/server communication over TLS or QUIC",
       elixirc_paths: if(Mix.env() == :test, do: ["lib", "test/support"], else: ["lib"])
     ]
 
@@ -24,6 +24,7 @@ defmodule NodeWire.MixProject do
   defp deps do
     [
       {:telemetry, "~> 1.3"},
+      {:quicx, "~> 0.1.3", optional: true},
       {:ex_doc, "~> 0.40.5", only: :dev, runtime: false}
     ]
   end
@@ -59,7 +60,9 @@ defmodule NodeWire.MixProject do
         "guides/protocols.md",
         "guides/handlers-and-phases.md",
         "guides/sending-messages.md",
+        "guides/ordering.md",
         "guides/connection-lifecycle.md",
+        "guides/transports.md",
         "guides/tls.md",
         "guides/telemetry.md",
         "CHANGELOG.md",

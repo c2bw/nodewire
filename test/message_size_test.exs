@@ -1,5 +1,6 @@
 defmodule NodeWire.MessageSizeTest do
   use ExUnit.Case
+  @moduletag :shared
   alias NodeWire.{Client, Codec, Server, TestProtocolV2, TestTLS}
 
   defp json_pair(extra \\ []) do

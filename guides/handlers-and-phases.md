@@ -63,17 +63,25 @@ Callbacks can return a list of actions, which run in order:
 | --- | --- |
 | `{:send, {name, payload}}` | Sends a message |
 | `{:send, {name, payload}, tag: tag}` | Sends, then calls `handle_sent/3` with the tag |
+| `{:send, {name, payload}, key: key}` | Sends in order with [the same key](ordering.md#keys); combines with `tag` |
 | `{:phase, phase}` | Moves to a phase listed in `next` |
 | `{:close, reason}` | Closes the connection; must be last |
 
 If an action fails, the connection closes and later actions don't run. Messages
 already sent can't be taken back.
 
+`handle_sent/3` runs once its own message is written. On QUIC, that can be after later
+actions have run and later messages have been sent.
+
 ## Doing slow work
 
 Callbacks run one at a time in the connection's process, so a slow one delays
-messages and heartbeats. Hand long work to another process and report back with
-`NodeWire.Connection.notify/3`:
+messages and heartbeats. On TLS, incoming heartbeats also wait behind the messages that
+arrived before them. If a handler needs longer than `receive_timeout_ms` (30 seconds by
+default on servers) to work through those, the connection closes with
+`:heartbeat_timeout`.
+
+Hand long work to another process and report back with `NodeWire.Connection.notify/3`:
 
 ```elixir
 def handle_message({:job, job}, conn, state) do

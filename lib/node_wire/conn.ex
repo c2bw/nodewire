@@ -8,6 +8,7 @@ defmodule NodeWire.Conn do
     * `:phase` — the current phase.
     * `:peer` — the remote IP address and port, when known.
     * `:role` — `:server` or `:client`.
+    * `:transport` — the transport it runs on, `:tls` or `:quic`.
     * `:endpoint` — the endpoint's atom name, `nil` if it has none, or `:unnamed` for
       other kinds of name.
     * `:owner`, `:admission` — internal; do not use them.
@@ -23,6 +24,7 @@ defmodule NodeWire.Conn do
           admission: pid() | nil,
           endpoint: atom() | nil,
           role: :client | :server | nil,
+          transport: :tls | :quic | module() | nil,
           identity: String.t() | nil,
           protocol: module() | nil,
           protocol_version: pos_integer() | nil,
@@ -36,6 +38,7 @@ defmodule NodeWire.Conn do
     :admission,
     :endpoint,
     :role,
+    :transport,
     :identity,
     :protocol,
     :protocol_version,

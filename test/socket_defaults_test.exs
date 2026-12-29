@@ -1,6 +1,7 @@
 defmodule NodeWire.SocketDefaultsTest do
   use ExUnit.Case
   alias NodeWire.{Client, Config, Server, TestTLS}
+  alias NodeWire.Transport.TLS
 
   defp server(tls) do
     transport = {:tls, [port: 0, options: tls ++ TestTLS.server_options()]}
@@ -56,7 +57,7 @@ defmodule NodeWire.SocketDefaultsTest do
   test "an explicit nodelay is kept" do
     tls = [nodelay: false] ++ TestTLS.server_options()
     opts = TestTLS.server_opts(self(), transport: {:tls, [port: 0, options: tls]})
-    assert Config.socket_options(Config.build(opts, :server), :handshake)[:nodelay] == false
+    assert TLS.socket_options(Config.build(opts, :server), :handshake)[:nodelay] == false
   end
 
   test "servers allow 1,024 simultaneous handshakes" do
