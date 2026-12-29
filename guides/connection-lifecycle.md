@@ -91,13 +91,16 @@ lower the client's `interval_ms` or the server's heartbeat timeout.
 ## Heartbeats
 
 Clients send a heartbeat every 10 seconds, and servers close connections that go 30
-seconds without one. Other traffic doesn't count. On TLS, a
-[large message](sending-messages.md#large-messages-on-slow-links) can delay them. Set
-either value to `nil` to turn it off:
+seconds without one. Other traffic doesn't count. Set either value to `nil` to turn it
+off:
 
 ```elixir
 heartbeat: [send_interval_ms: 10_000, receive_timeout_ms: nil]
 ```
+
+On TLS, heartbeats wait behind messages. A
+[large message](sending-messages.md#large-messages-on-slow-links) can delay them, and so
+can a [slow handler](handlers-and-phases.md#doing-slow-work) on the receiving side.
 
 ## Detecting a lost server
 

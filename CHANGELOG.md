@@ -26,7 +26,9 @@ TLS endpoints work with 0.1.x in both directions.
 ### Added
 
 - QUIC, with `transport: {:quic, options}` and the optional `quicx` dependency. The
-  "Choosing a transport" guide explains when to use it.
+  "Choosing a transport" guide explains when to use it. `:send_timeout_ms` defaults to
+  15,000 there, and limits the time without progress instead of a whole message. On TLS
+  it stays at 5,000.
 - `order:` on protocol messages, and `key:` on `send` and `:send` actions, choose which
   messages must stay in order. This only makes a difference on QUIC. See the "Ordering"
   guide.
@@ -55,6 +57,9 @@ TLS endpoints work with 0.1.x in both directions.
 
 - Crash reports of a connection no longer include the last message it received or its
   log, which could contain payloads.
+- A heartbeat that arrived while a handler was busy now counts before the timeout does.
+  Previously the connection could close with `:heartbeat_timeout` although heartbeats
+  were arriving in time.
 
 ## 0.1.3
 
