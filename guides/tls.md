@@ -21,6 +21,16 @@ NodeWire sets the options for framing, active mode and send timeouts itself, and
 client's `:server_name_indication` and `:customize_hostname_check`. Your values for
 those are ignored.
 
+## Certificates for development
+
+```sh
+mix node_wire.gen.certs
+```
+
+This creates `ca.pem`, `server.pem` and `server.key` in `priv/certs`, for `localhost`. Add
+`--host` for other names or addresses. They work on QUIC too. Keep them out of version
+control, and don't use them in production.
+
 ## Renewing certificates
 
 Replace the certificate and key files in place, then call

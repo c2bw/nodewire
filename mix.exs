@@ -1,7 +1,7 @@
 defmodule NodeWire.MixProject do
   use Mix.Project
 
-  @version "0.2.2"
+  @version "0.2.3"
   @url "https://github.com/c2bw/nodewire"
 
   def project,
@@ -64,6 +64,7 @@ defmodule NodeWire.MixProject do
         "guides/connection-lifecycle.md",
         "guides/transports.md",
         "guides/tls.md",
+        "guides/testing.md",
         "guides/telemetry.md",
         "CHANGELOG.md",
         "LICENSE"

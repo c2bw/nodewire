@@ -1,5 +1,13 @@
 defmodule NodeWire.Connection do
-  @moduledoc "Sends notifications from other processes to one specific connection."
+  @moduledoc """
+  Works with one specific connection from other processes.
+
+  Get a `NodeWire.Conn` from a callback or `NodeWire.Server.connection/2`. Once that
+  connection has ended, these return `{:error, :stale_connection}`, even if the agent has
+  connected again. To reach an agent whichever connection it has, use `NodeWire.Server`.
+
+  Never call these from the same connection's handler: the process would wait for itself.
+  """
 
   @doc """
   Queues a message for `c:NodeWire.Handler.handle_info/3` on this exact connection.
@@ -22,7 +30,11 @@ defmodule NodeWire.Connection do
     request(conn, :notify, {:notify, conn.id, message}, opts)
   end
 
-  @doc false
+  @doc "Sends a message as `NodeWire.Server.send/4` does, but only on this connection."
+  @spec send(NodeWire.Conn.t(), NodeWire.message(), NodeWire.send_options()) ::
+          NodeWire.send_result()
+  def send(conn, message, opts \\ [])
+
   def send(%NodeWire.Conn{} = conn, message, opts),
     do: request(conn, lane(conn, message, opts), {:send, message, opts}, opts)
 
@@ -35,6 +47,27 @@ defmodule NodeWire.Connection do
     end
   catch
     :exit, _ -> {:error, :not_connected}
+  end
+
+  @doc "Asks for a reply as `NodeWire.Server.call/4` does, but only on this connection."
+  @spec call(NodeWire.Conn.t(), NodeWire.message(), NodeWire.request_options()) ::
+          NodeWire.call_result()
+  def call(%NodeWire.Conn{} = conn, message, opts \\ []) do
+    opts = Keyword.put_new(opts, :timeout_ms, 5000)
+    request(conn, lane(conn, message, opts), {:call, message, opts}, opts)
+  end
+
+  @doc """
+  Answers a call that `c:NodeWire.Handler.handle_call/4` left open.
+
+  `from` is that callback's argument, and `payload` is that of the message declared as
+  `:reply`. The result and options are those of `NodeWire.Server.send/4`, without
+  `:on_sent`. `:ok` doesn't mean that the caller was still waiting.
+  """
+  @spec reply(NodeWire.from(), term(), NodeWire.request_options()) :: NodeWire.send_result()
+  def reply({%NodeWire.Conn{} = conn, number, name}, payload, opts \\ []) do
+    message = {name, payload}
+    request(conn, lane(conn, message, opts), {:reply, number, message, opts}, opts)
   end
 
   # The session reports refused keys and invalid messages.
@@ -82,8 +115,15 @@ defmodule NodeWire.Connection do
     end
   end
 
-  @doc false
-  def close(conn, reason) do
+  @doc """
+  Closes this connection. The reason and result are those of `NodeWire.Server.disconnect/3`,
+  except that a connection that has already ended gives `{:error, :not_connected}` or
+  `{:error, :stale_connection}`.
+  """
+  @spec close(NodeWire.Conn.t(), atom()) ::
+          :ok
+          | {:error, :not_connected | :stale_connection | {:outcome_unknown, :timeout}}
+  def close(%NodeWire.Conn{} = conn, reason \\ :normal) do
     try do
       GenServer.call(conn.owner, {:close, conn.id, reason})
     catch

@@ -3,8 +3,8 @@
 defmodule Compat.Wire do
   use NodeWire.Protocol, id: "nodewire.compat", version: 1, codec: :erlang_term
 
-  # 0.1.3 ignores :order.
-  message(:command, id: 1, order: :jobs)
+  # 0.1.3 ignores :order and :reply.
+  message(:command, id: 1, order: :jobs, reply: :result)
   message(:progress, id: 2, order: :none)
   message(:result, id: 3, order: :jobs)
 end
@@ -65,6 +65,12 @@ defmodule Compat.Peer do
 
     # The first connection is closed by the client, the second by the server.
     session(fn ->
+      # 0.1.3 has no calls, and must not notice that this side does.
+      if Compat.Handler.new?() do
+        {:error, :not_supported} =
+          apply(NodeWire.Server, :call, [server, "agent", {:command, %{"id" => 0}}])
+      end
+
       exchange(server, 1, 16)
       Process.sleep(@idle_ms)
       # A few MB in each direction.

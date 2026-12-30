@@ -22,15 +22,54 @@ NodeWire.Server.connection(MyApp.AgentServer, "agent-01")
 These return `NodeWire.Conn` snapshots, which can be out of date immediately. Check
 that `phase` is your ready phase before sending work.
 
-To be told about changes on a server, set `lifecycle_observer` to a PID or
-registered name. It receives:
+## Following agents
+
+A process can follow the agents that come and go:
 
 ```elixir
-{:nodewire, :connected | :ready | :disconnected, conn, reason}
+def init(_) do
+  {:ok, conns} = NodeWire.Server.subscribe(MyApp.AgentServer)
+  {:ok, Map.new(conns, &{&1.identity, &1})}
+end
+
+def handle_info({:nodewire, :disconnected, conn, _reason}, agents),
+  do: {:noreply, Map.delete(agents, conn.identity)}
+
+def handle_info({:nodewire, _event, conn, _}, agents),
+  do: {:noreply, Map.put(agents, conn.identity, conn)}
 ```
 
-These messages aren't guaranteed to arrive, so compare with `connections/1` from
-time to time if you keep your own list.
+It gets the current connections, and from then on every change, in order: `:connected`,
+`:ready`, `:updated` when [your own data](#your-own-data) changes, and `:disconnected`. If a
+part of the server fails and restarts, the lost connections are reported too, and the
+subscription goes on.
+
+It ends when the server itself stops. If your process can outlive the server, monitor the
+server and subscribe again. Under one supervisor, `:rest_for_one` with the server first
+does that for you.
+
+The `lifecycle_observer` option does much the same for one process that is known in advance: a
+PID or registered name that gets all of these messages except `:updated`. What is sent while
+that name isn't registered is lost.
+
+## Your own data
+
+`conn.metadata` holds what you want to know about a connection, for example to show it or to
+choose agents. Set it when the agent logs in:
+
+```elixir
+{:ok, identity, state, metadata: %{region: region}}
+```
+
+or later with an action, which merges the map into what is there:
+
+```elixir
+{:noreply, state, [{:put_metadata, %{load: load}}]}
+```
+
+It is in every `NodeWire.Conn` that you get from then on. It stays on the side that set it and
+ends with the connection. Subscribers get every change, so it isn't meant for values that
+change many times a second.
 
 ## Reconnecting
 
@@ -85,7 +124,8 @@ permanent if your server comes back after a deploy, or its agents will stay offl
 
 After a permanent failure the client process keeps running but stays offline until you
 call `NodeWire.Client.reconnect/1`. `NodeWire.Client.disconnect/1` also stops a client
-until then. `NodeWire.Server.disconnect/3` only closes the current connection.
+until then. `NodeWire.Server.disconnect/3` and `NodeWire.Connection.close/2` only close the
+current connection.
 
 ## Identities
 

@@ -22,14 +22,18 @@ You write the messages and what to do with them. NodeWire takes care of:
 
 ## What it looks like
 
-List the messages in a protocol that both sides share:
+Describe the messages in a protocol that both sides share: who sends them, what a valid
+one looks like, and what answers them:
 
 ```elixir
 defmodule MyApp.Wire do
   use NodeWire.Protocol, id: "myapp.agent", version: 1, codec: :json
 
-  message(:job, id: 1)
-  message(:result, id: 2)
+  message(:job, id: 1, from: :server, reply: :result, validate: &text/1)
+  message(:result, id: 2, from: :client, validate: &text/1)
+
+  def text(%{"text" => text} = payload) when is_binary(text), do: {:ok, payload}
+  def text(_), do: {:error, :invalid_text}
 end
 ```
 
@@ -42,20 +46,18 @@ defmodule MyApp.AgentHandler do
   def init(credentials), do: {:ok, credentials}
   def handshake_data(_conn, credentials), do: {:ok, credentials, credentials}
 
-  def validate_message(:job, %{"text" => text} = job, _conn, _state) when is_binary(text),
-    do: {:ok, job}
+  def handle_call({:job, %{"text" => text}}, _from, _conn, state),
+    do: {:reply, %{"text" => String.upcase(text)}, state}
 
-  def validate_message(_, _, _, _), do: {:error, :invalid_message}
-
-  def handle_message({:job, %{"text" => text}}, _conn, state),
-    do: {:noreply, state, [{:send, {:result, %{"text" => String.upcase(text)}}}]}
+  def handle_message(_message, _conn, state), do: {:noreply, state}
 end
 ```
 
-Then send the agent a job from the server:
+Then give the agent a job from the server, and get its result:
 
 ```elixir
-NodeWire.Server.send(MyApp.AgentServer, "agent-01", {:job, %{"text" => "hello"}})
+NodeWire.Server.call(MyApp.AgentServer, "agent-01", {:job, %{"text" => "hello"}})
+# => {:ok, %{"text" => "HELLO"}}
 ```
 
 **[Getting started](guides/getting-started.md)** has the rest of this example as a
@@ -68,7 +70,7 @@ NodeWire needs Elixir 1.18+ and Erlang/OTP 27+. Add it to `mix.exs`:
 ```elixir
 def deps do
   [
-    {:node_wire, "~> 0.2.0"}
+    {:node_wire, "~> 0.2.3"}
   ]
 end
 ```
@@ -79,7 +81,8 @@ holding up other messages, also needs `{:quicx, "~> 0.1.3"}`.
 ## Good to know
 
 - `send` returning `:ok` means the message left your code, not that the other side
-  received it. NodeWire never resends messages.
+  received it. Use [`call`](guides/sending-messages.md#asking-for-a-reply) to get an answer.
+  NodeWire never resends messages.
 - Each agent has one connection, and its messages arrive in order unless you
   [say otherwise](guides/ordering.md).
 - Both sides must run Elixir, unless you write your own peer for the
@@ -90,11 +93,12 @@ holding up other messages, also needs `{:quicx, "~> 0.1.3"}`.
 - [Getting started](guides/getting-started.md): a working server and agent
 - [Protocols and validation](guides/protocols.md): messages, versions and codecs
 - [Handlers and phases](guides/handlers-and-phases.md): callbacks and connection setup
-- [Sending messages](guides/sending-messages.md): results, errors and size limits
+- [Sending messages](guides/sending-messages.md): sending, asking, errors and size limits
 - [Ordering](guides/ordering.md): letting messages overtake each other
-- [Connection lifecycle](guides/connection-lifecycle.md): reconnects and heartbeats
+- [Connection lifecycle](guides/connection-lifecycle.md): who is connected, reconnects and heartbeats
 - [Choosing a transport](guides/transports.md): TLS or QUIC
 - [TLS](guides/tls.md): certificates and authentication
+- [Testing](guides/testing.md): your handlers without certificates or ports
 - [Telemetry](guides/telemetry.md): events and measurements
 - [All options](https://hexdocs.pm/node_wire/NodeWire.html) and their defaults
 - [Changelog](CHANGELOG.md) and compatibility policy

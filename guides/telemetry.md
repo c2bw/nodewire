@@ -19,7 +19,7 @@ Handlers run inside the process that emits the event, so keep them fast.
 ## Metadata
 
 Every event has `connection_id`, `server` (the endpoint name, on clients too),
-`role`, `transport` (`:tls` or `:quic`), `phase`, `protocol_id`, `protocol_version` and
+`role`, `transport` (`:tls`, `:quic` or `:local`), `phase`, `protocol_id`, `protocol_version` and
 `reason`. Values that don't apply are `nil`. Payloads, credentials and ordering keys are
 never included.
 
@@ -33,12 +33,17 @@ never included.
 | `:socket_write` | `duration`, `queue_depth`, `bytes` | `message_type`, `order` |
 | `:send_accepted` | `bytes` | `message_type`, `order` |
 | `:message_received` | `bytes` | `message_type`, `order` |
+| `:call_finished` | `duration` | `message_type` |
 | `:admission_accepted` | `pending_messages`, `pending_bytes` | |
 | `:admission_rejected` | `pending_messages`, `pending_bytes`, `bytes` | |
 
 `:queue_wait` is the time a request waits before the connection handles it.
 `:admission_rejected` means a caller got `{:error, :busy}`. Durations are in native
 time units; convert them with `System.convert_time_unit/3`.
+
+`:call_finished` is emitted by the side that [asked](sending-messages.md#asking-for-a-reply).
+Its `reason` is `nil` if an answer came, and otherwise `:timeout`, `:connection_lost`,
+`:not_supported`, or `:caller_gone` if the caller exited.
 
 `order` is what the protocol [declares](ordering.md): a group name, `:none` or
 `:default`.

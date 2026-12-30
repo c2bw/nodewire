@@ -1,8 +1,8 @@
 defmodule NodeWire.Server.Registry do
   @moduledoc false
   use GenServer
-  def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
-  def init(opts), do: {:ok, %{entries: %{}, monitors: %{}, observer: opts[:observer]}}
+  def start_link(table), do: GenServer.start_link(__MODULE__, table)
+  def init(table), do: {:ok, %{entries: %{}, monitors: %{}, table: table}}
 
   def handle_call({:claim, conn}, _, s) do
     if Map.has_key?(s.entries, conn.identity) do
@@ -70,15 +70,8 @@ defmodule NodeWire.Server.Registry do
     end
   end
 
-  defp observe(%{observer: nil}, _, _, _), do: :ok
-
-  defp observe(s, event, conn, reason) when event in [:connected, :ready, :disconnected] do
-    try do
-      send(s.observer, {:nodewire, event, conn, reason})
-    rescue
-      ArgumentError -> :ok
-    end
+  defp observe(s, event, conn, reason) do
+    [presence: presence] = :ets.lookup(s.table, :presence)
+    NodeWire.Server.Presence.event(presence, event, conn, reason)
   end
-
-  defp observe(_, _, _, _), do: :ok
 end

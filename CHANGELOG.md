@@ -17,6 +17,41 @@ public API and behavior; internal refactors are included when they affect users.
 - Functions and modules hidden from the API documentation are implementation
   details and are not covered by the public API compatibility policy.
 
+## 0.2.3 - Unreleased
+
+Everything new is optional. Agents and servers on 0.2.3 work with those on 0.1 and 0.2.
+
+### Added
+
+- **Asking for a reply:** `NodeWire.Server.call/4` and `NodeWire.Client.call/3` send a message
+  and wait for the answer. Declare the answer with `reply:` in the protocol, and give it in the
+  new handler callback `handle_call/4`, or later with `NodeWire.Connection.reply/3`. Peers
+  before 0.2.3 give `{:error, :not_supported}`. See
+  [Asking for a reply](guides/sending-messages.md#asking-for-a-reply).
+- **Describing messages once:** `from:` in the protocol says which side sends a message. If
+  every message has it, the `phases` option can be left out. `validate:` names a function that
+  checks payloads on both sides, so handlers needn't. See
+  [Protocols and validation](guides/protocols.md).
+- **Following agents:** `NodeWire.Server.subscribe/1` returns the current connections and
+  reports every change, including connections lost when a part of the server restarts. See
+  [Following agents](guides/connection-lifecycle.md#following-agents).
+- **Your own data on a connection:** `conn.metadata`, set by `authenticate/3` or the
+  `:put_metadata` action.
+- `NodeWire.Server.broadcast/3` sends to many agents at once.
+- The `:local` transport connects endpoints in one node, for tests without certificates or
+  ports. See [Testing](guides/testing.md).
+- `mix node_wire.gen.certs` and `NodeWire.Certs` create certificates for development.
+- `NodeWire.Connection.send/3` and `NodeWire.Connection.close/2` are now documented, and
+  `NodeWire.Connection.call/3` is new.
+- The telemetry event `:call_finished`, and the limit `:max_calls`.
+
+### Changed
+
+- If a server's listener fails, it is replaced without restarting the rest of the server.
+- `lifecycle_observer` also gets `:disconnected` for connections that end because a part of the
+  server failed.
+- Unknown options of `message` in a protocol raise when it is compiled. They were ignored.
+
 ## 0.2.2
 
 ### Added

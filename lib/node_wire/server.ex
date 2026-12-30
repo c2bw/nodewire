@@ -32,16 +32,21 @@ defmodule NodeWire.Server do
 
   @doc false
   def init([c | _] = configs) do
+    # Belongs to this supervisor, so it lasts as long as the server.
+    table = :ets.new(__MODULE__, [:public])
+
     Supervisor.init(
       [
-        {NodeWire.Server.Registry, observer: c.opts[:lifecycle_observer]},
+        {NodeWire.Server.Presence, {table, c.opts[:lifecycle_observer]}},
+        {NodeWire.Server.Registry, table},
         {DynamicSupervisor, strategy: :one_for_one, max_children: c.limits[:max_connections]}
       ] ++ listeners(configs),
-      strategy: :one_for_all
+      # Each depends on those before it.
+      strategy: :rest_for_one
     )
   end
 
-  # If the only transport fails, the whole server restarts.
+  # If the only transport can't be restarted, the server fails.
   defp listeners([c]), do: listener_children(c, nil)
 
   # With several, only the one that failed does.
@@ -106,6 +111,33 @@ defmodule NodeWire.Server do
   def connections(server),
     do: GenServer.call(child(server, NodeWire.Server.Registry), :connections)
 
+  @doc """
+  Tells the calling process about agents that come and go, and returns the connections that
+  exist now.
+
+      {:ok, conns} = NodeWire.Server.subscribe(MyApp.AgentServer)
+
+  From then on it receives `{:nodewire, event, conn, reason}`, without a gap or an overlap
+  with the returned list:
+
+    * `:connected` — an agent has logged in.
+    * `:ready` — it has reached the ready phase.
+    * `:updated` — its handler changed `conn.metadata`.
+    * `:disconnected` — its connection ended, for `reason`. Otherwise the reason is `nil`.
+
+  This continues until the caller exits or calls `unsubscribe/1`, even if a part of the server
+  fails and restarts: the connections that end are reported. Only when the server itself is
+  stopped or replaced by its supervisor does it end, so monitor the server if that can happen
+  while the caller keeps running. Subscribing again has no effect, except for the new list.
+  """
+  @spec subscribe(Supervisor.supervisor()) :: {:ok, [NodeWire.Conn.t()]}
+  def subscribe(server), do: GenServer.call(child(server, NodeWire.Server.Presence), :subscribe)
+
+  @doc "Ends a subscription of the calling process. Messages already sent may still be waiting."
+  @spec unsubscribe(Supervisor.supervisor()) :: :ok
+  def unsubscribe(server),
+    do: GenServer.call(child(server, NodeWire.Server.Presence), :unsubscribe)
+
   @doc "Looks up an authenticated identity; returns `:error` if absent or unavailable."
   @spec connection(Supervisor.supervisor(), String.t()) :: {:ok, NodeWire.Conn.t()} | :error
   def connection(server, identity) do
@@ -119,9 +151,9 @@ defmodule NodeWire.Server do
 
   Give the transport, `:tls` or `:quic`, if the server uses both. The default is the one
   listed first. Raises if the server doesn't use that transport, and exits if it isn't
-  listening at the moment.
+  listening at the moment. The `:local` transport has no port, so this is `nil` for it.
   """
-  @spec port(Supervisor.supervisor(), :tls | :quic | nil) :: :inet.port_number()
+  @spec port(Supervisor.supervisor(), :tls | :quic | :local | nil) :: :inet.port_number() | nil
   def port(server, transport \\ nil) do
     case GenServer.call(listener(server, transport), {:port, transport}) do
       {:ok, port} -> port
@@ -171,6 +203,71 @@ defmodule NodeWire.Server do
       {:ok, conn} -> NodeWire.Connection.send(conn, message, opts)
       :error -> {:error, :not_connected}
     end
+  end
+
+  @doc """
+  Asks an agent something and waits for the answer.
+
+  The message must have a [`:reply`](sending-messages.html#asking-for-a-reply) in its
+  protocol. Returns `{:ok, payload}` with that message's payload. The agent's handler answers
+  in `c:NodeWire.Handler.handle_call/4`.
+
+      {:ok, result} = NodeWire.Server.call(MyApp.AgentServer, "agent-01", {:job, job})
+
+  Options: `:timeout_ms` (default 5,000, or `:infinity`) for the whole exchange, and `:key`
+  as in `send/4`. Errors are those of `send/4`, and `{:error, :not_supported}` if the agent
+  can't answer: its handler has no `handle_call/4`, or it runs NodeWire before 0.2.3. After
+  `{:error, {:outcome_unknown, reason}}`, the agent may or may not have done what was asked.
+  """
+  @spec call(Supervisor.supervisor(), String.t(), NodeWire.message(), NodeWire.request_options()) ::
+          NodeWire.call_result()
+  def call(server, identity, message, opts \\ []) do
+    case connection(server, identity) do
+      {:ok, conn} -> NodeWire.Connection.call(conn, message, opts)
+      :error -> {:error, :not_connected}
+    end
+  end
+
+  @doc """
+  Sends a message to many agents at once, and returns each one's result by identity.
+
+  By default these are all connected agents. `:to` limits them to a list of identities, or
+  to those for whose `NodeWire.Conn` a function returns true. Other options are those of
+  `send/4`. A slow agent doesn't hold up the others, but this returns only when all have a
+  result.
+
+      NodeWire.Server.broadcast(MyApp.AgentServer, {:reload, %{}},
+        to: &("reload.v1" in &1.capabilities)
+      )
+      # => %{"agent-01" => :ok, "agent-02" => {:error, :busy}}
+  """
+  @spec broadcast(Supervisor.supervisor(), NodeWire.message(), [
+          {:to, [String.t()] | (NodeWire.Conn.t() -> as_boolean(term()))}
+          | {:timeout_ms, timeout()}
+          | {:on_sent, term()}
+          | {:key, term()}
+        ]) :: %{String.t() => NodeWire.send_result()}
+  def broadcast(server, message, opts \\ []) do
+    {to, opts} = Keyword.pop(opts, :to, fn _ -> true end)
+    connected = Map.new(connections(server), &{&1.identity, &1})
+
+    targets =
+      if is_list(to),
+        do: Enum.map(Enum.uniq(to), &{&1, connected[&1]}),
+        else: Enum.filter(connected, fn {_, conn} -> to.(conn) end)
+
+    {found, missing} = Enum.split_with(targets, &elem(&1, 1))
+
+    found
+    |> Task.async_stream(
+      fn {identity, conn} -> {identity, NodeWire.Connection.send(conn, message, opts)} end,
+      max_concurrency: max(length(found), 1),
+      timeout: :infinity,
+      ordered: false
+    )
+    |> Enum.map(fn {:ok, result} -> result end)
+    |> Kernel.++(for {identity, _} <- missing, do: {identity, {:error, :not_connected}})
+    |> Map.new()
   end
 
   @doc """
