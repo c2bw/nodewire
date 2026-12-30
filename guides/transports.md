@@ -52,7 +52,7 @@ QUIC has TLS 1.3 built in, so it uses the same certificates and is as secure.
 1. Add `quicx` beside NodeWire, on the server and on every agent:
 
    ```elixir
-   {:node_wire, "~> 0.3.0"},
+   {:node_wire, "~> 0.2.3"},
    {:quicx, "~> 0.1.3"}
    ```
 

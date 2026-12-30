@@ -70,7 +70,7 @@ NodeWire needs Elixir 1.18+ and Erlang/OTP 27+. Add it to `mix.exs`:
 ```elixir
 def deps do
   [
-    {:node_wire, "~> 0.3.0"}
+    {:node_wire, "~> 0.2.3"}
   ]
 end
 ```

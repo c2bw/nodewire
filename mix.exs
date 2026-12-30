@@ -1,7 +1,7 @@
 defmodule NodeWire.MixProject do
   use Mix.Project
 
-  @version "0.3.0"
+  @version "0.2.3"
   @url "https://github.com/c2bw/nodewire"
 
   def project,

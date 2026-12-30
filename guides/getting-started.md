@@ -8,7 +8,7 @@ some text, and the agent answers with it in capitals.
 Save this as `demo.exs` in an empty directory. The numbered parts are explained below.
 
 ```elixir
-Mix.install([{:node_wire, "~> 0.3.0"}])
+Mix.install([{:node_wire, "~> 0.2.3"}])
 
 # 1. The messages both sides share
 defmodule MyApp.Wire do

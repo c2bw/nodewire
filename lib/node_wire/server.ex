@@ -216,7 +216,7 @@ defmodule NodeWire.Server do
 
   Options: `:timeout_ms` (default 5,000, or `:infinity`) for the whole exchange, and `:key`
   as in `send/4`. Errors are those of `send/4`, and `{:error, :not_supported}` if the agent
-  can't answer: its handler has no `handle_call/4`, or it runs NodeWire before 0.3. After
+  can't answer: its handler has no `handle_call/4`, or it runs NodeWire before 0.2.3. After
   `{:error, {:outcome_unknown, reason}}`, the agent may or may not have done what was asked.
   """
   @spec call(Supervisor.supervisor(), String.t(), NodeWire.message(), NodeWire.request_options()) ::

@@ -17,16 +17,16 @@ public API and behavior; internal refactors are included when they affect users.
 - Functions and modules hidden from the API documentation are implementation
   details and are not covered by the public API compatibility policy.
 
-## 0.3.0 - Unreleased
+## 0.2.3 - Unreleased
 
-Everything new is optional. Agents and servers on 0.3 work with those on 0.1 and 0.2.
+Everything new is optional. Agents and servers on 0.2.3 work with those on 0.1 and 0.2.
 
 ### Added
 
 - **Asking for a reply:** `NodeWire.Server.call/4` and `NodeWire.Client.call/3` send a message
   and wait for the answer. Declare the answer with `reply:` in the protocol, and give it in the
   new handler callback `handle_call/4`, or later with `NodeWire.Connection.reply/3`. Peers
-  before 0.3 give `{:error, :not_supported}`. See
+  before 0.2.3 give `{:error, :not_supported}`. See
   [Asking for a reply](guides/sending-messages.md#asking-for-a-reply).
 - **Describing messages once:** `from:` in the protocol says which side sends a message. If
   every message has it, the `phases` option can be left out. `validate:` names a function that

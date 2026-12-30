@@ -2,7 +2,7 @@ defmodule NodeWire.Negotiation do
   @moduledoc false
 
   # Offered beside the protocol's own capabilities if it has replies. Versions of NodeWire
-  # before 0.3 ignore it, so it is only agreed on if both sides know calls.
+  # before 0.2.3 ignore it, so it is only agreed on if both sides know calls.
   @calls "nodewire.calls.v1"
 
   defp capabilities(m) do

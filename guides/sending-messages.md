@@ -87,7 +87,7 @@ and:
 - `{:outcome_unknown, reason}` means no answer came: `:timeout`, or `:connection_lost`. The
   other side may still have done the work, and nothing tells it that you stopped waiting.
 - `:not_supported` means the other side can't answer. Its handler has no `handle_call/4`, its
-  protocol has no `reply:` for this message, or it runs NodeWire before 0.3. For those, keep
+  protocol has no `reply:` for this message, or it runs NodeWire before 0.2.3. For those, keep
   using `send`.
 - `:busy` also means that 1,024 calls are already waiting on this connection. Change this
   with `limits: [max_calls: ...]`.
