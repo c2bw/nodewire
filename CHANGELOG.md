@@ -17,7 +17,7 @@ public API and behavior; internal refactors are included when they affect users.
 - Functions and modules hidden from the API documentation are implementation
   details and are not covered by the public API compatibility policy.
 
-## 0.2.3 - Unreleased
+## 0.2.3
 
 Everything new is optional. Agents and servers on 0.2.3 work with those on 0.1 and 0.2.
 
